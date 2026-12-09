@@ -71,7 +71,7 @@ const Buses = () => {
     enabled: canManage,
   });
 
-  const assignedStudentIds = new Set(assignments.map((a: any) => a.student_id));
+  const assignedStudentIds = new Set(assignments.filter((a: any) => buses.some((b: any) => b.id === a.bus_id)).map((a: any) => a.student_id));
   const [studentSearch, setStudentSearch] = useState("");
   const normAr = (t: string) => (t || "").replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي").replace(/\s+/g, " ").trim();
   const unassignedStudents = allStudents.filter((s: any) => !assignedStudentIds.has(s.id) && (!studentSearch.trim() || normAr(s.full_name).includes(normAr(studentSearch)) || (s.guardian_phone || "").includes(studentSearch.trim())));
@@ -166,7 +166,12 @@ const Buses = () => {
       }
       const { data: existing } = await supabase.from("student_bus_assignments")
         .select("bus_id").eq("student_id", selectedStudentId).eq("active", true).limit(1);
-      if (existing?.length) {
+      if (existing?.length && !buses.some((b: any) => b.id === existing[0].bus_id)) {
+        // Leftover link to a removed bus: release it so the student can be assigned.
+        const { error: relErr } = await supabase.from("student_bus_assignments").update({ active: false } as any)
+          .eq("student_id", selectedStudentId).eq("bus_id", existing[0].bus_id).eq("active", true);
+        if (relErr) throw relErr;
+      } else if (existing?.length) {
         const other = buses.find((b: any) => b.id === existing[0].bus_id);
         throw new Error(`الطالب مسجل مسبقاً في ${other?.bus_name || "باص آخر"}، لا يمكن تسجيله مرتين`);
       }

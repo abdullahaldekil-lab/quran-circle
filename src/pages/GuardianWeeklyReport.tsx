@@ -91,7 +91,7 @@ const GuardianWeeklyReport = () => {
       <Tabs value={mode} onValueChange={(v) => setMode(v === "daily" ? "daily" : "weekly")}><TabsList><TabsTrigger value="daily">يومي</TabsTrigger><TabsTrigger value="weekly">أسبوعي</TabsTrigger></TabsList></Tabs>
       <Card><CardContent className="pt-6 grid gap-4 md:grid-cols-4">
         <div><Label>الحلقة</Label>
-          {isTeacher ? <p className="py-2 font-semibold">{halaqaName || "لا توجد حلقة مسندة"}</p> : <Select value={halaqaId} onValueChange={setHalaqaId}><SelectTrigger><SelectValue placeholder="اختر الحلقة" /></SelectTrigger>
+          {isTeacher && halaqat.length <= 1 ? <p className="py-2 font-semibold">{halaqaName || "لا توجد حلقة مسندة"}</p> : <Select value={halaqaId} onValueChange={setHalaqaId}><SelectTrigger><SelectValue placeholder="اختر الحلقة" /></SelectTrigger>
             <SelectContent>{halaqat.map((h) => <SelectItem key={h.id} value={h.id}>{h.name}</SelectItem>)}</SelectContent></Select>}</div>
         {mode === "daily" ? <div><Label>التاريخ</Label><Input aria-label="تاريخ الإشعارات" type="date" value={date} onChange={(e) => setDate(e.target.value)} /></div> : <><div><Label>من</Label><Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></div>
         <div><Label>إلى</Label><Input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></div></>}

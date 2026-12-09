@@ -92,7 +92,7 @@ const BehaviorEvaluation = () => {
       </div>
 
       <div className="max-w-sm"><Label>الحلقة</Label>
-          {isTeacher ? <p className="py-2 font-semibold">{halaqat.find(h => h.id === halaqaId)?.name || "لا توجد حلقة مسندة"}</p> : <Select value={halaqaId} onValueChange={setHalaqaId}><SelectTrigger><SelectValue placeholder="اختر الحلقة" /></SelectTrigger>
+          {isTeacher && halaqat.length <= 1 ? <p className="py-2 font-semibold">{halaqat.find(h => h.id === halaqaId)?.name || "لا توجد حلقة مسندة"}</p> : <Select value={halaqaId} onValueChange={setHalaqaId}><SelectTrigger><SelectValue placeholder="اختر الحلقة" /></SelectTrigger>
             <SelectContent>{halaqat.map((h) => <SelectItem key={h.id} value={h.id}>{h.name}</SelectItem>)}</SelectContent></Select>}</div>
       <Dialog open={entryOpen} onOpenChange={setEntryOpen}><DialogContent dir="rtl"><DialogHeader><DialogTitle>تسجيل نقاط: {name(studentId)}</DialogTitle></DialogHeader>
         <div><Label>الطالب</Label>
