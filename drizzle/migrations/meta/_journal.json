@@ -281,6 +281,20 @@
       "when": 1796802506091,
       "tag": "0039_restrict_preview_student_purge",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1796802592967,
+      "tag": "0040_harden_archive_purge_functions",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1796802609606,
+      "tag": "0041_null_safe_can_purge_students",
+      "breakpoints": true
     }
   ]
 }
