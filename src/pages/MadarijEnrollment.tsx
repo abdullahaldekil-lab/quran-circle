@@ -18,6 +18,7 @@ import { formatDateSmart, formatDateHijriOnly } from "@/lib/hijri";
 import { paceLabel } from "@/lib/madarij-pace";
 import { useRole } from "@/hooks/useRole";
 import { toast } from "sonner";
+import { riyadhToday } from "@/lib/guardianReports";
 import MadarijPrintTemplate from "@/components/MadarijPrintTemplate";
 import FollowUpFormTab from "@/components/madarij/FollowUpFormTab";
 
@@ -41,7 +42,7 @@ const MadarijEnrollment = () => {
   const [editingDp, setEditingDp] = useState<any>(null);
   const [deleteDpId, setDeleteDpId] = useState<string | null>(null);
   const [dpForm, setDpForm] = useState({
-    progress_date: new Date().toISOString().split("T")[0],
+    progress_date: riyadhToday(),
     memorization: "", listening: 0, repetition_before: 0, repetition_after: 0,
     grade: 0, linking: "", mistakes_count: 0, review: "", execution: "",
   });
@@ -55,6 +56,7 @@ const MadarijEnrollment = () => {
   // Exam form
   const [examDialogOpen, setExamDialogOpen] = useState(false);
   const [examDialogType, setExamDialogType] = useState<'official' | 'trial'>('official');
+  const [savingExam, setSavingExam] = useState(false);
   const [examForm, setExamForm] = useState({
     segment1_errors: 0, segment1_warnings: 0, segment1_grade: 0,
     segment2_errors: 0, segment2_warnings: 0, segment2_grade: 0,
@@ -66,8 +68,8 @@ const MadarijEnrollment = () => {
     failed_reason: "",
   });
 
-  // Computed values
-  const failedAttempts = exams.filter(e => !e.passed && e.exam_type === 'official').length;
+  // Computed values — use enrollment.failed_attempts so post-downgrade resets are respected
+  const failedAttempts = Number(enrollment?.failed_attempts ?? 0);
   const latestExam = exams.length > 0 ? exams[0] : null;
 
   const fetchAll = async () => {
@@ -188,105 +190,132 @@ const MadarijEnrollment = () => {
 
   const handleSaveExam = async (e: React.FormEvent) => {
     e.preventDefault();
-    const reviewTotal = examForm.segment1_grade + examForm.segment2_grade + examForm.segment3_grade + examForm.segment4_grade + examForm.segment5_grade;
-    const finalGrade = reviewTotal + Number(examForm.memorization_grade) + Number(examForm.extra_points);
-    const passed = finalGrade >= 40;
+    if (savingExam || !enrollment) return;
+    setSavingExam(true);
+    try {
+      const reviewTotal = examForm.segment1_grade + examForm.segment2_grade + examForm.segment3_grade + examForm.segment4_grade + examForm.segment5_grade;
+      const finalGrade = reviewTotal + Number(examForm.memorization_grade) + Number(examForm.extra_points);
+      const passed = finalGrade >= 40;
 
-    // Calculate attempt number for the current type
-    const sameTypeExams = exams.filter(ex => ex.exam_type === examDialogType);
-    const nextAttempt = sameTypeExams.length > 0 ? Math.max(...sameTypeExams.map((ex: any) => ex.attempt_number)) + 1 : 1;
+      // Calculate attempt number for the current type
+      const sameTypeExams = exams.filter(ex => ex.exam_type === examDialogType);
+      const nextAttempt = sameTypeExams.length > 0 ? Math.max(...sameTypeExams.map((ex: any) => ex.attempt_number)) + 1 : 1;
 
-    const payload = {
-      ...examForm,
-      review_total: reviewTotal,
-      final_grade: finalGrade,
-      passed,
-      enrollment_id: enrollmentId,
-      student_id: enrollment.student_id,
-      exam_type: examDialogType,
-      attempt_number: nextAttempt,
-      failed_reason: !passed ? examForm.failed_reason : null,
-    };
+      const payload = {
+        ...examForm,
+        review_total: reviewTotal,
+        final_grade: finalGrade,
+        passed,
+        enrollment_id: enrollmentId,
+        student_id: enrollment.student_id,
+        exam_type: examDialogType,
+        attempt_number: nextAttempt,
+        failed_reason: !passed ? examForm.failed_reason : null,
+      };
 
-    const { error } = await supabase.from("madarij_hizb_exams").insert(payload as any);
-    if (error) { toast.error("خطأ في حفظ الاختبار"); return; }
+      const { error } = await supabase.from("madarij_hizb_exams").insert(payload as any);
+      if (error) { toast.error("خطأ في حفظ الاختبار: " + error.message); return; }
 
-    // Official exam logic
-    if (examDialogType === 'official') {
-      if (passed) {
-        await supabase.from("madarij_enrollments").update({ status: "completed" } as any).eq("id", enrollmentId);
-        toast.success("تم اجتياز الاختبار وإكمال التسجيل!");
-      } else {
-        // Handle failure
-        const newFailed = failedAttempts + 1;
-        await supabase.from("madarij_enrollments").update({ failed_attempts: newFailed } as any).eq("id", enrollmentId);
-
-        if (newFailed >= 2) {
-          // Level downgrade logic
-          const currentTrack = enrollment.madarij_tracks as any;
-          const { data: lowerTrack } = await supabase
-            .from("madarij_tracks")
-            .select("*")
-            .lt("days_required", currentTrack.days_required)
-            .eq("active", true)
-            .order("days_required", { ascending: false })
-            .limit(1)
-            .maybeSingle();
-
-          if (lowerTrack) {
-            // Update enrollment
-            await supabase.from("madarij_enrollments").update({
-              track_id: lowerTrack.id,
-              level_downgraded: true,
-              previous_track_id: enrollment.track_id,
-              failed_attempts: 0,
-            } as any).eq("id", enrollmentId);
-
-            // Log level change
-            const { data: { user } } = await supabase.auth.getUser();
-            await supabase.from("madarij_level_changes" as any).insert({
-              student_id: enrollment.student_id,
-              enrollment_id: enrollmentId,
-              old_track_id: enrollment.track_id,
-              new_track_id: lowerTrack.id,
-              reason: `رسوب في الاختبار الرسمي ${newFailed} مرات`,
-              changed_by: user?.id,
-            });
-
-            // Send notification to guardian
-            const { data: guardianLinks } = await supabase
-              .from("guardian_students")
-              .select("guardian_id")
-              .eq("student_id", enrollment.student_id)
-              .eq("active", true);
-
-            if (guardianLinks && guardianLinks.length > 0) {
-              const studentName = (enrollment.students as any)?.full_name || "الطالب";
-              const notifs = guardianLinks.map((gl: any) => ({
-                user_id: gl.guardian_id,
-                title: "تغيير مستوى في برنامج مدارج",
-                body: `تم نقل ${studentName} من مسار ${currentTrack.name} إلى مسار ${lowerTrack.name} بسبب عدم اجتياز الاختبار`,
-                channel: "inApp",
-                status: "sent",
-              }));
-              await supabase.from("notifications").insert(notifs);
-            }
-
-            toast.error("تم نزول الطالب للمستوى الأدنى تلقائياً بعد رسوبين");
-            setLevelDowngradeAlert(true);
+      // Official exam logic
+      if (examDialogType === 'official') {
+        if (passed) {
+          const { error: compErr } = await supabase
+            .from("madarij_enrollments")
+            .update({ status: "completed", end_date: riyadhToday() } as any)
+            .eq("id", enrollmentId);
+          if (compErr) {
+            toast.error("حُفظ الاختبار لكن تعذّر تحديث حالة التسجيل: " + compErr.message);
           } else {
-            toast.warning("الطالب في أدنى مستوى متاح — يرجى مراجعة المشرف");
+            toast.success("تم اجتياز الاختبار وإكمال التسجيل!");
           }
         } else {
-          toast.warning("لم يجتز الطالب الاختبار — المحاولة " + newFailed + " من 2");
-        }
-      }
-    } else {
-      toast.success("تم حفظ الاختبار التجريبي");
-    }
+          // Handle failure
+          const newFailed = failedAttempts + 1;
+          const { error: failErr } = await supabase
+            .from("madarij_enrollments")
+            .update({ failed_attempts: newFailed } as any)
+            .eq("id", enrollmentId);
+          if (failErr) {
+            toast.error("حُفظ الاختبار لكن تعذّر تحديث عداد المحاولات: " + failErr.message);
+            return;
+          }
 
-    setExamDialogOpen(false);
-    fetchAll();
+          if (newFailed >= 2) {
+            // Level downgrade logic (null-safe currentTrack)
+            const currentTrack = enrollment.madarij_tracks as any;
+            const { data: lowerTrack } = currentTrack?.days_required != null
+              ? await supabase
+                  .from("madarij_tracks")
+                  .select("*")
+                  .lt("days_required", currentTrack.days_required)
+                  .eq("active", true)
+                  .order("days_required", { ascending: false })
+                  .limit(1)
+                  .maybeSingle()
+              : { data: null };
+
+            if (lowerTrack) {
+              const { error: downErr } = await supabase.from("madarij_enrollments").update({
+                track_id: lowerTrack.id,
+                level_downgraded: true,
+                previous_track_id: enrollment.track_id,
+                failed_attempts: 0,
+              } as any).eq("id", enrollmentId);
+              if (downErr) {
+                toast.error("تعذّر تحديث المسار بعد الرسوب: " + downErr.message);
+                return;
+              }
+
+              // Log level change
+              const { data: { user } } = await supabase.auth.getUser();
+              const { error: logErr } = await supabase.from("madarij_level_changes" as any).insert({
+                student_id: enrollment.student_id,
+                enrollment_id: enrollmentId,
+                old_track_id: enrollment.track_id,
+                new_track_id: lowerTrack.id,
+                reason: `رسوب في الاختبار الرسمي ${newFailed} مرات`,
+                changed_by: user?.id,
+              });
+              if (logErr) console.error("madarij_level_changes insert error:", logErr);
+
+              // Send notification to guardian
+              const { data: guardianLinks } = await supabase
+                .from("guardian_students")
+                .select("guardian_id")
+                .eq("student_id", enrollment.student_id)
+                .eq("active", true);
+
+              if (guardianLinks && guardianLinks.length > 0) {
+                const studentName = (enrollment.students as any)?.full_name || "الطالب";
+                const notifs = guardianLinks.map((gl: any) => ({
+                  user_id: gl.guardian_id,
+                  title: "تغيير مستوى في برنامج مدارج",
+                  body: `تم نقل ${studentName} من مسار ${currentTrack?.name || ""} إلى مسار ${lowerTrack.name} بسبب عدم اجتياز الاختبار`,
+                  channel: "inApp",
+                  status: "sent",
+                }));
+                const { error: notifErr } = await supabase.from("notifications").insert(notifs);
+                if (notifErr) console.error("Downgrade notification insert error:", notifErr);
+              }
+
+              toast.error("تم نزول الطالب للمستوى الأدنى تلقائياً بعد رسوبين");
+              setLevelDowngradeAlert(true);
+            } else {
+              toast.warning("الطالب في أدنى مستوى متاح — يرجى مراجعة المشرف");
+            }
+          } else {
+            toast.warning("لم يجتز الطالب الاختبار — المحاولة " + newFailed + " من 2");
+          }
+        }
+      } else {
+        toast.success("تم حفظ الاختبار التجريبي");
+      }
+
+      setExamDialogOpen(false);
+      fetchAll();
+    } finally {
+      setSavingExam(false);
+    }
   };
 
   if (loading || !enrollment) {
@@ -678,7 +707,9 @@ const MadarijEnrollment = () => {
               <div className="space-y-1"><Label>تاريخ الاجتياز</Label><Input type="date" value={examForm.pass_date} onChange={e => setExamForm({...examForm, pass_date: e.target.value})} /></div>
               <div className="space-y-1"><Label>سبب الرسوب (اختياري)</Label><Input value={examForm.failed_reason} onChange={e => setExamForm({...examForm, failed_reason: e.target.value})} placeholder="في حال عدم الاجتياز" /></div>
             </div>
-            <Button type="submit" className="w-full">حفظ الاختبار</Button>
+            <Button type="submit" className="w-full" disabled={savingExam}>
+              {savingExam ? "جارٍ الحفظ..." : "حفظ الاختبار"}
+            </Button>
           </form>
         </DialogContent>
       </Dialog>

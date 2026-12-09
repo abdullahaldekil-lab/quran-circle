@@ -1,5 +1,6 @@
 // Staff QR + GPS check-in / check-out
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { getPrayerTimes, minutesSince, prepStartFor, riyadhToday } from '../_shared/prayer.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -40,13 +41,13 @@ Deno.serve(async (req) => {
       { global: { headers: { Authorization: authHeader } } }
     );
     const token = authHeader.replace('Bearer ', '');
-    const { data: claims, error: claimsErr } = await userClient.auth.getClaims(token);
-    if (claimsErr || !claims?.claims) {
+    const { data: userData, error: userErr } = await userClient.auth.getUser(token);
+    if (userErr || !userData?.user) {
       return new Response(JSON.stringify({ error: 'Unauthorized' }), {
         status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
-    const userId = claims.claims.sub as string;
+    const userId = userData.user.id;
 
     const body = await req.json();
     const { code, latitude, longitude, action } = body as {
@@ -97,14 +98,14 @@ Deno.serve(async (req) => {
     }
 
     const now = new Date();
-    const today = now.toISOString().split('T')[0];
+    const today = riyadhToday(now);
 
     // Existing record
     const { data: existing } = await admin
       .from('staff_attendance').select('*')
       .eq('staff_id', userId).eq('attendance_date', today).maybeSingle();
 
-    // Determine status via preparation_config
+    // Determine status via preparation_config (anchored in Asia/Riyadh)
     const { data: config } = await admin.from('preparation_config').select('*').limit(1).maybeSingle();
     let status: string = existing?.status || 'present';
     let lateMinutes = existing?.late_minutes || 0;
@@ -116,18 +117,16 @@ Deno.serve(async (req) => {
         });
       }
       if (config?.auto_sync_asr) {
-        const { data: prayer } = await admin.functions.invoke('prayer-times');
-        const asr = (prayer as any)?.asr;
-        if (asr) {
-          const [h, m] = asr.split(':').map(Number);
-          const prep = new Date(now);
-          prep.setHours(h, m, 0, 0);
-          prep.setMinutes(prep.getMinutes() + (config.offset_minutes ?? 0));
+        try {
+          const times = await getPrayerTimes(admin, today);
+          const prep = prepStartFor(config, times, today);
           const graceMin = config.late_tolerance_minutes ?? 10;
-          const diffMin = Math.floor((now.getTime() - prep.getTime()) / 60000);
+          const diffMin = minutesSince(prep, now);
           if (diffMin <= 0) { status = 'present'; lateMinutes = 0; }
           else if (diffMin <= graceMin) { status = 'present'; lateMinutes = diffMin; }
           else { status = 'late'; lateMinutes = diffMin; }
+        } catch (prayerErr) {
+          console.error('staff-qr-checkin prayer time resolution failed:', prayerErr);
         }
       }
       const payload = {
@@ -136,11 +135,10 @@ Deno.serve(async (req) => {
         status, late_minutes: lateMinutes,
         source: 'qr', qr_code: normalizedCode, latitude, longitude,
       };
-      if (existing) {
-        await admin.from('staff_attendance').update(payload).eq('id', existing.id);
-      } else {
-        await admin.from('staff_attendance').insert(payload);
-      }
+      const writeRes = existing
+        ? await admin.from('staff_attendance').update(payload).eq('id', existing.id)
+        : await admin.from('staff_attendance').insert(payload);
+      if (writeRes.error) throw writeRes.error;
     } else {
       // check_out
       if (!existing?.check_in_time) {
@@ -148,12 +146,18 @@ Deno.serve(async (req) => {
           status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
       }
+      if (existing.check_out_time) {
+        return new Response(JSON.stringify({ error: 'تم تسجيل الانصراف مسبقاً' }), {
+          status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
       const checkIn = new Date(existing.check_in_time);
-      const totalWork = Math.round((now.getTime() - checkIn.getTime()) / 60000);
-      await admin.from('staff_attendance').update({
+      const totalWork = Math.max(0, Math.round((now.getTime() - checkIn.getTime()) / 60000));
+      const { error: outErr } = await admin.from('staff_attendance').update({
         check_out_time: now.toISOString(),
         total_work_minutes: totalWork,
       }).eq('id', existing.id);
+      if (outErr) throw outErr;
     }
 
     return new Response(JSON.stringify({

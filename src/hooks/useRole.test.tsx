@@ -2,8 +2,8 @@ import { describe, it, expect, vi } from "vitest";
 import { renderHook } from "@testing-library/react";
 
 // Mock useAuth so useRole is deterministic across roles.
-const authState: { profile: { id: string; role: string } | null } = {
-  profile: { id: "u1", role: "teacher" },
+const authState: { profile: { id: string; role: string; active?: boolean } | null } = {
+  profile: { id: "u1", role: "teacher", active: true },
 };
 vi.mock("@/hooks/useAuth", () => ({
   useAuth: () => authState,
@@ -84,10 +84,23 @@ describe("useRole route access matrix", () => {
     expect(hasAccess("/user-management")).toBe(false);
   });
 
-  it("unknown role falls back to teacher permissions", () => {
-    const { hasAccess } = withRole("some_new_role_never_seen");
-    expect(hasAccess("/recitation")).toBe(true);
-    expect(hasAccess("/user-management")).toBe(false);
+  it("unknown, missing, or inactive profile fails closed with no route or write access", () => {
+    const unknown = withRole("some_new_role_never_seen");
+    expect(unknown.hasAccess("/recitation")).toBe(false);
+    expect(unknown.hasAccess("/user-management")).toBe(false);
+    expect(unknown.canWrite("recitation")).toBe(false);
+
+    authState.profile = null;
+    const missing = renderHook(() => useRole()).result.current;
+    expect(missing.hasAccess("/dashboard")).toBe(false);
+    expect(missing.hasAccess("/recitation")).toBe(false);
+    expect(missing.canWrite("recitation")).toBe(false);
+
+    authState.profile = { id: "u1", role: "manager", active: false };
+    const inactive = renderHook(() => useRole()).result.current;
+    expect(inactive.hasAccess("/dashboard")).toBe(false);
+    expect(inactive.hasAccess("/user-management")).toBe(false);
+    expect(inactive.canWrite("finance")).toBe(false);
   });
 
   it("canWrite enforces resource-level rules", () => {

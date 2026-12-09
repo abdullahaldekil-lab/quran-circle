@@ -31,19 +31,46 @@ serve(async (req) => {
     const callerClient = createClient(supabaseUrl, anonKey, {
       global: { headers: { Authorization: authHeader } },
     });
-    const { data: claimsData, error: authError } = await callerClient.auth.getClaims(token);
-    if (authError || !claimsData?.claims) throw new Error("Unauthorized");
+    const { data: authData, error: authError } = await callerClient.auth.getUser(token);
+    if (authError || !authData?.user) throw new Error("Unauthorized");
 
-    const caller = { id: claimsData.claims.sub as string };
+    const caller = { id: authData.user.id };
 
     const { data: callerProfile } = await supabaseAdmin
       .from("profiles")
-      .select("role")
+      .select("role, active")
       .eq("id", caller.id)
-      .single();
+      .maybeSingle();
 
     const callerRole = callerProfile?.role;
-    const isManager = callerRole === "manager";
+    const isActiveStaff = callerProfile?.active === true;
+    const isManager = isActiveStaff && callerRole === "manager";
+
+    const generateTempPassword = (): string => {
+      const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*";
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      let out = "";
+      for (const b of bytes) out += alphabet[b % alphabet.length];
+      return out + "Aa1!";
+    };
+
+    const assertNotLastActiveManager = async (targetUserId: string) => {
+      const { data: targetProf } = await supabaseAdmin
+        .from("profiles")
+        .select("role, active")
+        .eq("id", targetUserId)
+        .maybeSingle();
+      if (targetProf?.role !== "manager" || targetProf?.active !== true) return;
+      const { data: managers } = await supabaseAdmin
+        .from("profiles")
+        .select("id")
+        .eq("role", "manager")
+        .eq("active", true);
+      if (!managers || managers.length <= 1) {
+        throw new Error("لا يمكن تعطيل أو تغيير صلاحية آخر مدير نشط في النظام");
+      }
+    };
 
     const { action, ...payload } = await req.json();
 
@@ -103,16 +130,31 @@ serve(async (req) => {
       }
 
       case "update_own_profile": {
+        if (!isActiveStaff) throw new Error("الحساب غير نشط");
         const { full_name, phone, avatar_url } = payload;
-        if (!full_name) throw new Error("الاسم مطلوب");
+        if (!full_name || typeof full_name !== "string" || !full_name.trim()) throw new Error("الاسم مطلوب");
 
-        const updateData: any = { full_name, phone };
-        if (avatar_url !== undefined) updateData.avatar_url = avatar_url;
+        const updateData: Record<string, unknown> = { full_name: full_name.trim(), phone };
+        if (avatar_url !== undefined) {
+          if (avatar_url !== null && avatar_url !== "") {
+            let parsedAvatar: URL;
+            try {
+              parsedAvatar = new URL(String(avatar_url));
+            } catch {
+              throw new Error("رابط الصورة الشخصية غير صالح");
+            }
+            if (parsedAvatar.protocol !== "https:" && parsedAvatar.protocol !== "http:") {
+              throw new Error("رابط الصورة الشخصية غير صالح");
+            }
+          }
+          updateData.avatar_url = avatar_url;
+        }
 
-        await supabaseAdmin
+        const { error: profErr } = await supabaseAdmin
           .from("profiles")
           .update(updateData)
           .eq("id", caller.id);
+        if (profErr) throw profErr;
 
         return new Response(
           JSON.stringify({ success: true }),
@@ -149,16 +191,21 @@ serve(async (req) => {
         const { user_id, full_name, phone, position_title, role } = payload;
         if (!user_id) throw new Error("يجب تحديد المستخدم");
 
+        if (role !== undefined && role !== "manager") {
+          await assertNotLastActiveManager(user_id);
+        }
+
         const updateData: any = {};
         if (full_name !== undefined) updateData.full_name = full_name;
         if (phone !== undefined) updateData.phone = phone;
         if (position_title !== undefined) updateData.position_title = position_title;
         if (role !== undefined) updateData.role = role;
 
-        await supabaseAdmin
+        const { error: editErr } = await supabaseAdmin
           .from("profiles")
           .update(updateData)
           .eq("id", user_id);
+        if (editErr) throw editErr;
 
         await supabaseAdmin.from("admin_audit_log").insert({
           actor_user_id: caller.id,
@@ -238,7 +285,7 @@ serve(async (req) => {
         const { email, full_name, phone, role, halaqa_id, is_reserve } = payload;
         if (!email || !full_name || !role) throw new Error("Missing required fields");
 
-        const tempPassword = crypto.randomUUID().slice(0, 12) + "Aa1!";
+        const tempPassword = generateTempPassword();
         const { data: newUser, error: createError } = await supabaseAdmin.auth.admin.createUser({
           email,
           password: tempPassword,
@@ -256,10 +303,11 @@ serve(async (req) => {
           }
         }
 
-        await supabaseAdmin
+        const { error: profErr } = await supabaseAdmin
           .from("profiles")
           .update(profileUpdate)
           .eq("id", newUser.user.id);
+        if (profErr) throw profErr;
 
         // Link teacher to halaqa
         if (halaqa_id && (role === "teacher" || role === "assistant_teacher")) {
@@ -294,7 +342,7 @@ serve(async (req) => {
         if (!full_name || !phone) throw new Error("Missing required fields");
 
         const guardianEmail = email || `guardian_${phone.replace(/\+/g, "")}@placeholder.local`;
-        const tempPassword = crypto.randomUUID().slice(0, 12) + "Aa1!";
+        const tempPassword = generateTempPassword();
 
         const { data: newUser, error: createError } = await supabaseAdmin.auth.admin.createUser({
           email: guardianEmail,
@@ -304,10 +352,11 @@ serve(async (req) => {
         });
         if (createError) throw createError;
 
-        await supabaseAdmin
+        const { error: gErr } = await supabaseAdmin
           .from("guardian_profiles")
           .update({ approval_status: "pending", phone })
           .eq("id", newUser.user.id);
+        if (gErr) throw gErr;
 
         await supabaseAdmin.from("admin_audit_log").insert({
           actor_user_id: caller.id,
@@ -327,7 +376,7 @@ serve(async (req) => {
         if (!guardian_id) throw new Error("Missing guardian_id");
 
         const status = approved ? "approved" : "rejected";
-        await supabaseAdmin
+        const { error: appErr } = await supabaseAdmin
           .from("guardian_profiles")
           .update({
             approval_status: status,
@@ -335,6 +384,7 @@ serve(async (req) => {
             approved_at: new Date().toISOString(),
           })
           .eq("id", guardian_id);
+        if (appErr) throw appErr;
 
         await supabaseAdmin.from("admin_audit_log").insert({
           actor_user_id: caller.id,
@@ -352,18 +402,25 @@ serve(async (req) => {
       case "update_status": {
         const { user_id, status, user_type } = payload;
         if (!user_id || !status) throw new Error("Missing fields");
+        if (status === "suspended") {
+          if (user_id === caller.id) throw new Error("لا يمكنك تعطيل حسابك");
+          await assertNotLastActiveManager(user_id);
+        }
 
         if (user_type !== "guardian") {
-          await supabaseAdmin
+          const { error: stErr } = await supabaseAdmin
             .from("profiles")
             .update({ active: status === "active" })
             .eq("id", user_id);
+          if (stErr) throw stErr;
         }
 
         if (status === "suspended") {
-          await supabaseAdmin.auth.admin.updateUserById(user_id, { ban_duration: "876000h" });
+          const { error: banErr } = await supabaseAdmin.auth.admin.updateUserById(user_id, { ban_duration: "876000h" });
+          if (banErr) throw banErr;
         } else if (status === "active") {
-          await supabaseAdmin.auth.admin.updateUserById(user_id, { ban_duration: "none" });
+          const { error: unbanErr } = await supabaseAdmin.auth.admin.updateUserById(user_id, { ban_duration: "none" });
+          if (unbanErr) throw unbanErr;
         }
 
         await supabaseAdmin.from("admin_audit_log").insert({
@@ -383,16 +440,21 @@ serve(async (req) => {
         const { user_id, new_role } = payload;
         if (!user_id || !new_role) throw new Error("Missing fields");
 
+        if (new_role !== "manager") {
+          await assertNotLastActiveManager(user_id);
+        }
+
         const { data: targetProfile } = await supabaseAdmin
           .from("profiles")
           .select("role")
           .eq("id", user_id)
           .single();
 
-        await supabaseAdmin
+        const { error: roleErr } = await supabaseAdmin
           .from("profiles")
           .update({ role: new_role })
           .eq("id", user_id);
+        if (roleErr) throw roleErr;
 
         await supabaseAdmin.from("admin_audit_log").insert({
           actor_user_id: caller.id,
@@ -465,11 +527,12 @@ serve(async (req) => {
 
       case "unlink_guardian_student": {
         const { guardian_id, student_id } = payload;
-        await supabaseAdmin
+        const { error: unlinkErr } = await supabaseAdmin
           .from("guardian_students")
           .update({ active: false })
           .eq("guardian_id", guardian_id)
           .eq("student_id", student_id);
+        if (unlinkErr) throw unlinkErr;
 
         await supabaseAdmin.from("admin_audit_log").insert({
           actor_user_id: caller.id,

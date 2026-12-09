@@ -98,14 +98,15 @@ const asPgError = (error: unknown) => {
   };
 };
 
+import { escapeCsvCell } from "@/lib/safeUrl";
+
 const toCsv = (rows: Record<string, unknown>[]) => {
   if (rows.length === 0) return "";
   const cols = Object.keys(rows[0]);
-  const esc = (v: unknown) => {
-    const t = v === null || v === undefined ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
-    return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
-  };
-  return [cols.join(","), ...rows.map((r) => cols.map((c) => esc(r[c])).join(","))].join("\n");
+  return [
+    cols.map((c) => escapeCsvCell(c)).join(","),
+    ...rows.map((r) => cols.map((c) => escapeCsvCell(r[c])).join(",")),
+  ].join("\n");
 };
 
 const DataArchive = () => {
@@ -125,7 +126,7 @@ const DataArchive = () => {
   const [failure, setFailure] = useState<FailureDetail | null>(null);
   const [openBatch, setOpenBatch] = useState<string | null>(null);
   const [bulkPurgeOpen, setBulkPurgeOpen] = useState(false);
-  const canPurge = role === "manager" || role === "secretary";
+  const canPurge = role === "manager";
 
   const [viewBatch, setViewBatch] = useState<ArchiveBatch | null>(null);
   const [viewTable, setViewTable] = useState<string>("");
@@ -286,51 +287,46 @@ const DataArchive = () => {
       })),
     );
 
-    let archivedTotal = 0;
+    // Run all selected tables in ONE atomic run_archive RPC call so restore rolls back one complete batch
+    setSteps((prev) => prev.map((s) => ({ ...s, status: "running" as StepStatus })));
 
-    for (const target of targets) {
-      setSteps((prev) =>
-        prev.map((s) => (s.table === target.table ? { ...s, status: "running" } : s)),
-      );
+    const { data, error } = await supabase.rpc("run_archive", {
+      _cutoff: cutoff,
+      _label: label,
+      _year_label: ACADEMIC_YEAR.label,
+      _tables: targets.map((t) => t.table),
+    });
 
-      const { data, error } = await supabase.rpc("run_archive", {
-        _cutoff: cutoff,
-        _label: targets.length > 1 ? `${label} — ${target.label}` : label,
-        _year_label: ACADEMIC_YEAR.label,
-        _tables: [target.table],
+    if (error) {
+      const pg = asPgError(error);
+      setSteps((prev) => prev.map((s) => ({ ...s, status: "failed" as StepStatus, error: pg.message })));
+      setFailure({
+        title: "توقفت عملية الأرشفة (لم تُعدّل أي بيانات)",
+        message: pg.message,
+        code: pg.code,
+        details: pg.details,
+        hint: pg.hint,
+        at: new Date().toISOString(),
       });
-
-      if (error) {
-        const pg = asPgError(error);
-        setSteps((prev) =>
-          prev.map((s) =>
-            s.table === target.table ? { ...s, status: "failed", error: pg.message } : s,
-          ),
-        );
-        setFailure({
-          title: `توقفت الأرشفة عند: ${target.label}`,
-          table: target.table,
-          message: pg.message,
-          code: pg.code,
-          details: pg.details,
-          hint: pg.hint,
-          at: new Date().toISOString(),
-        });
-        setRunning(false);
-        toast.error("فشلت عملية الأرشفة", { description: `${target.label}: ${pg.message}` });
-        await Promise.all([loadBatches(), loadPreview()]);
-        return;
-      }
-
-      const archived = (data as { total?: number } | null)?.total ?? 0;
-      archivedTotal += archived;
-      setSteps((prev) =>
-        prev.map((s) => (s.table === target.table ? { ...s, status: "done", archived } : s)),
-      );
+      setRunning(false);
+      toast.error("فشلت عملية الأرشفة", { description: pg.message });
+      await Promise.all([loadBatches(), loadPreview()]);
+      return;
     }
 
+    const res = data as { total?: number; stats?: Record<string, number> } | null;
+    const archivedTotal = res?.total ?? 0;
+    const perTable = res?.stats ?? {};
+    setSteps((prev) =>
+      prev.map((s) => ({
+        ...s,
+        status: "done" as StepStatus,
+        archived: Number(perTable[s.table] ?? 0),
+      })),
+    );
+
     setRunning(false);
-    toast.success(`تمت الأرشفة بنجاح — ${archivedTotal.toLocaleString("ar-EG")} سجل`);
+    toast.success(`تمت الأرشفة بنجاح في دفعة واحدة — ${archivedTotal.toLocaleString("ar-EG")} سجل`);
     await Promise.all([loadBatches(), loadPreview()]);
   };
 

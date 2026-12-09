@@ -94,10 +94,11 @@ const Buses = () => {
   const getAssignmentsForBus = (busId: string) => assignments.filter((a: any) => a.bus_id === busId);
 
   const getCapacityStatus = (busId: string, capacity: number) => {
+    const safeCap = Math.max(1, Number(capacity) || 1);
     const count = getAssignmentsForBus(busId).length;
-    if (count > capacity) return { label: "تجاوز السعة", color: "destructive" as const, percent: (count / capacity) * 100 };
-    if (count === capacity) return { label: "مكتمل", color: "default" as const, percent: 100 };
-    return { label: "ناقص", color: "secondary" as const, percent: (count / capacity) * 100 };
+    if (count > safeCap) return { label: "تجاوز السعة", color: "destructive" as const, percent: (count / safeCap) * 100 };
+    if (count === safeCap) return { label: "مكتمل", color: "default" as const, percent: 100 };
+    return { label: "ناقص", color: "secondary" as const, percent: (count / safeCap) * 100 };
   };
 
   const getDisplayPhone = (assignment: any) => {
@@ -107,6 +108,9 @@ const Buses = () => {
   // Mutations
   const addBusMutation = useMutation({
     mutationFn: async () => {
+      if (!Number.isInteger(busForm.capacity) || busForm.capacity < 1) {
+        throw new Error("السعة يجب أن تكون رقماً صحيحاً أكبر من الصفر");
+      }
       const { error } = await supabase.from("buses").insert(busForm);
       if (error) throw error;
     },
@@ -151,6 +155,7 @@ const Buses = () => {
       queryClient.invalidateQueries({ queryKey: ["bus_assignments"] });
       toast({ title: "تم حذف الباص" });
     },
+    onError: (e: any) => toast({ title: "تعذّر حذف الباص", description: e?.message, variant: "destructive" }),
   });
 
   const assignMutation = useMutation({
@@ -164,8 +169,9 @@ const Buses = () => {
       if (bus && currentCount >= bus.capacity) {
         throw new Error("السعة ممتلئة، لا يمكن إضافة طالب");
       }
-      const { data: existing } = await supabase.from("student_bus_assignments")
+      const { data: existing, error: existingErr } = await supabase.from("student_bus_assignments")
         .select("bus_id").eq("student_id", selectedStudentId).eq("active", true).limit(1);
+      if (existingErr) throw existingErr;
       if (existing?.length && !buses.some((b: any) => b.id === existing[0].bus_id)) {
         // Leftover link to a removed bus: release it so the student can be assigned.
         const { error: relErr } = await supabase.from("student_bus_assignments").update({ active: false } as any)
@@ -249,7 +255,7 @@ const Buses = () => {
                 <div><Label>اسم الباص</Label><Input value={busForm.bus_name} onChange={e => setBusForm(f => ({ ...f, bus_name: e.target.value }))} placeholder="مثال: باص 1" /></div>
                 <div><Label>اسم السائق</Label><Input value={busForm.driver_name} onChange={e => setBusForm(f => ({ ...f, driver_name: e.target.value }))} /></div>
                 <div><Label>هاتف السائق</Label><Input value={busForm.driver_phone} onChange={e => setBusForm(f => ({ ...f, driver_phone: e.target.value }))} /></div>
-                <div><Label>السعة</Label><Input type="number" value={busForm.capacity} onChange={e => setBusForm(f => ({ ...f, capacity: parseInt(e.target.value) || 30 }))} /></div>
+                <div><Label>السعة</Label><Input type="number" min={1} value={busForm.capacity} onChange={e => setBusForm(f => ({ ...f, capacity: Math.max(1, parseInt(e.target.value, 10) || 1) }))} /></div>
                 <Button className="w-full" onClick={() => addBusMutation.mutate()} disabled={!busForm.bus_name || addBusMutation.isPending}>
                   {addBusMutation.isPending ? "جارٍ الإضافة..." : "إضافة"}
                 </Button>
@@ -288,7 +294,16 @@ const Buses = () => {
                       <Button aria-label="تعديل" title="تعديل بيانات الباص" variant="ghost" size="icon" onClick={() => setEditBus({ id: bus.id, bus_name: bus.bus_name || "", driver_name: bus.driver_name || "", driver_phone: bus.driver_phone || "", capacity: bus.capacity || 30 })}>
                         <Pencil className="w-4 h-4" />
                       </Button>
-                      <Button aria-label="حذف" variant="ghost" size="icon" onClick={() => deleteBusMutation.mutate(bus.id)}>
+                      <Button
+                        aria-label="حذف"
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => {
+                          if (window.confirm(`هل أنت متأكد من حذف «${bus.bus_name}» وإلغاء ارتباط طلابه؟`)) {
+                            deleteBusMutation.mutate(bus.id);
+                          }
+                        }}
+                      >
                         <Trash2 className="w-4 h-4 text-destructive" />
                       </Button>
                     </>

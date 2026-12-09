@@ -27,7 +27,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, State> {
           <button
             onClick={() => {
               this.setState({ hasError: false, error: null });
-              window.location.href = "/health";
+              window.location.href = "/";
             }}
             style={{ marginTop: 16, padding: "8px 16px", cursor: "pointer" }}
           >

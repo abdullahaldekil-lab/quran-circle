@@ -11,15 +11,13 @@ import { toast } from "sonner";
 import huwaylanLogo from "@/assets/huwaylan-logo.jpeg";
 
 const Auth = () => {
-  const { session, loading: authLoading } = useAuth();
+  const { session, profile, loading: authLoading } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [fullName, setFullName] = useState("");
   const [loading, setLoading] = useState(false);
-  const [isLogin, setIsLogin] = useState(true);
   const [authError, setAuthError] = useState("");
 
-  // Single check: if already authenticated, redirect ONCE
+  // Single check: if already authenticated as active staff, redirect ONCE
   if (authLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background">
@@ -27,29 +25,16 @@ const Auth = () => {
       </div>
     );
   }
-  if (session) return <Navigate to="/dashboard" replace />;
+  if (session && profile && profile.active !== false) return <Navigate to="/dashboard" replace />;
 
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setAuthError("");
     try {
-      if (isLogin) {
-        const { error } = await supabase.auth.signInWithPassword({ email, password });
-        if (error) throw error;
-        toast.success("تم تسجيل الدخول بنجاح");
-      } else {
-        const { error } = await supabase.auth.signUp({
-          email,
-          password,
-          options: {
-            data: { full_name: fullName },
-            emailRedirectTo: window.location.origin,
-          },
-        });
-        if (error) throw error;
-        toast.success("تم إنشاء الحساب. يرجى تأكيد البريد الإلكتروني");
-      }
+      const { error } = await supabase.auth.signInWithPassword({ email, password });
+      if (error) throw error;
+      toast.success("تم تسجيل الدخول بنجاح");
     } catch (error: any) {
       setAuthError(error.message);
       toast.error(error.message);
@@ -77,24 +62,10 @@ const Auth = () => {
 
         <Card>
           <CardHeader>
-            <CardTitle className="text-center">
-              {isLogin ? "تسجيل الدخول" : "إنشاء حساب جديد"}
-            </CardTitle>
+            <CardTitle className="text-center">تسجيل دخول العاملين</CardTitle>
           </CardHeader>
           <CardContent>
             <form onSubmit={handleAuth} className="space-y-4">
-              {!isLogin && (
-                <div className="space-y-2">
-                  <Label htmlFor="name">الاسم الكامل</Label>
-                  <Input
-                    id="name"
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="أدخل اسمك الكامل"
-                    required={!isLogin}
-                  />
-                </div>
-              )}
               <div className="space-y-2">
                 <Label htmlFor="email">البريد الإلكتروني</Label>
                 <Input
@@ -120,7 +91,7 @@ const Auth = () => {
                 />
               </div>
               <Button type="submit" className="w-full" disabled={loading}>
-                {loading ? "جارٍ التحميل..." : isLogin ? "دخول" : "إنشاء حساب"}
+                {loading ? "جارٍ التحميل..." : "دخول"}
               </Button>
             </form>
             {authError && (
@@ -129,16 +100,12 @@ const Auth = () => {
               </div>
             )}
             <div className="mt-4 text-center space-y-2">
-              <button
-                type="button"
-                className="text-sm text-primary hover:underline block w-full"
-                onClick={() => { setIsLogin(!isLogin); setAuthError(""); }}
-              >
-                {isLogin ? "ليس لديك حساب؟ أنشئ واحداً" : "لديك حساب؟ سجّل الدخول"}
-              </button>
+              <p className="text-xs text-muted-foreground">
+                حسابات العاملين تُنشأ عبر إدارة المجمع
+              </p>
               <a
                 href="/guardian-auth"
-                className="text-xs text-muted-foreground hover:underline block w-full"
+                className="text-xs text-primary hover:underline block w-full"
               >
                 دخول كولي أمر
               </a>

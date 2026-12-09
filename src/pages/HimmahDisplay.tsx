@@ -83,7 +83,7 @@ export default function HimmahDisplay() {
     window.addEventListener('offline', onOffline);
     return () => { window.removeEventListener('online', onOnline); window.removeEventListener('offline', onOffline); };
   }, [view.refetch]);
-  useEffect(() => localStorage.setItem('himmah-display-top-count', String(topCount)), [topCount]);
+  useEffect(() => { try { localStorage.setItem('himmah-display-top-count', String(topCount)); } catch { /* ignore private-mode quota */ } }, [topCount]);
 
   const data = view.data;
   const displayLogo = brand.data?.logo_url || logo;

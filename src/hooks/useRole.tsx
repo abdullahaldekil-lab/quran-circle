@@ -175,7 +175,8 @@ const talqeenIsolatedHidden = [
 
 export const useRole = () => {
   const { profile } = useAuth();
-  const role = (profile?.role as StaffRole) || "teacher";
+  const isActiveStaff = Boolean(profile?.id) && profile?.active !== false;
+  const role: StaffRole | "" = isActiveStaff && profile?.role ? (profile.role as StaffRole) : "";
   const [halaqaType, setHalaqaType] = useState<"tahfeez" | "talqeen" | null>(null);
 
   // Detect whether the current teacher / assistant works in a Talqeen halaqa
@@ -208,10 +209,11 @@ export const useRole = () => {
 
   const isTalqeenIsolated = role === "assistant_teacher" && halaqaType === "talqeen";
 
-  const baseAllowed =
-    role === "custom_1775663809732"
+  const baseAllowed = !isActiveStaff || !role
+    ? []
+    : role === "custom_1775663809732"
       ? talqeenSupervisorRoutes
-      : (rolePermissions[role] || rolePermissions.teacher);
+      : (rolePermissions[role] || []);
 
   // For talqeen-isolated assistant teachers, hide academic memorization routes
   const allowedRoutes = isTalqeenIsolated
@@ -225,6 +227,7 @@ export const useRole = () => {
   };
 
   const canWrite = (resource: Resource): boolean => {
+    if (!isActiveStaff || !role) return false;
     const perms = roleWritePermissions[role] || [];
     return perms.includes(resource);
   };

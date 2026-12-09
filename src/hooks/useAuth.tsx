@@ -44,16 +44,21 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
 
     // 1. Set up listener FIRST (but don't control initial loading from it)
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      (_event, newSession) => {
+      (event, newSession) => {
         if (!isMounted) return;
         setSession(newSession);
         if (newSession?.user) {
+          if (event === "SIGNED_IN") setLoading(true);
           // Use setTimeout to avoid Supabase deadlock on auth state change
           setTimeout(() => {
-            if (isMounted) fetchProfile(newSession.user.id);
+            if (!isMounted) return;
+            fetchProfile(newSession.user.id).finally(() => {
+              if (isMounted) setLoading(false);
+            });
           }, 0);
         } else {
           setProfile(null);
+          setLoading(false);
         }
       }
     );

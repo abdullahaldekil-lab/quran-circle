@@ -8,7 +8,7 @@ export const usePermissions = () => {
   const [loading, setLoading] = useState(true);
 
   const fetchPermissions = useCallback(async () => {
-    if (!session?.user?.id || !profile) {
+    if (!session?.user?.id || !profile || profile.active === false) {
       setPermissions([]);
       setLoading(false);
       return;
@@ -88,7 +88,8 @@ export const usePermissions = () => {
   }, [session?.user?.id, fetchPermissions]);
 
   const hasPermission = (permissionName: string): boolean => {
-    if (profile?.role === "manager") return true;
+    if (!profile || profile.active === false) return false;
+    if (profile.role === "manager") return true;
     return permissions.includes(permissionName);
   };
 

@@ -12,7 +12,21 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { toast } from "@/hooks/use-toast";
+import { safeHttpUrl } from "@/lib/safeUrl";
 import { Plus, ExternalLink, FileText, Trash2, Upload, Download, Image, FileSpreadsheet, File } from "lucide-react";
+
+const MAX_DOC_BYTES = 10 * 1024 * 1024;
+const ALLOWED_DOC_EXTS = new Set(["pdf", "doc", "docx", "jpg", "jpeg", "png", "webp", "xlsx", "xls"]);
+const ALLOWED_DOC_MIMES = new Set([
+  "application/pdf",
+  "application/msword",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "application/vnd.ms-excel",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+]);
 
 const categoryLabels: Record<string, string> = {
   policies: "سياسات",
@@ -63,16 +77,23 @@ const Documents = () => {
   const addMutation = useMutation({
     mutationFn: async () => {
       if (uploadMode === "file" && selectedFile) {
+        if (selectedFile.size > MAX_DOC_BYTES) {
+          throw new Error("حجم الملف يجب ألا يتجاوز 10 ميجابايت");
+        }
+        const ext = (selectedFile.name.split(".").pop() || "").toLowerCase();
+        if (!ALLOWED_DOC_EXTS.has(ext) || (selectedFile.type && !ALLOWED_DOC_MIMES.has(selectedFile.type))) {
+          throw new Error("نوع الملف غير مسموح به (المسموح: PDF، Word، Excel، JPG، PNG، WebP)");
+        }
+
         setUploading(true);
         setUploadProgress(10);
 
-        const ext = selectedFile.name.split(".").pop() || "file";
         const path = `${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
 
         setUploadProgress(30);
         const { error: uploadError } = await supabase.storage
           .from("documents")
-          .upload(path, selectedFile);
+          .upload(path, selectedFile, { contentType: selectedFile.type || undefined });
 
         if (uploadError) throw uploadError;
         setUploadProgress(70);
@@ -92,7 +113,11 @@ const Documents = () => {
         setUploadProgress(100);
         setUploading(false);
       } else {
-        const { error } = await supabase.from("documents").insert(form);
+        const validated = safeHttpUrl(form.external_url);
+        if (!validated) {
+          throw new Error("الرابط يجب أن يبدأ بـ http:// أو https://");
+        }
+        const { error } = await supabase.from("documents").insert({ ...form, external_url: validated });
         if (error) throw error;
       }
     },
@@ -252,18 +277,32 @@ const Documents = () => {
                   {doc.file_size && <Badge variant="outline" className="text-[10px]">{formatFileSize(doc.file_size)}</Badge>}
                 </div>
                 <div className="flex gap-2">
-                  <a href={doc.file_url || doc.external_url} target="_blank" rel="noopener noreferrer" className="flex-1">
-                    <Button variant="outline" size="sm" className="w-full">
-                      <ExternalLink className="w-4 h-4 ml-2" />فتح
-                    </Button>
-                  </a>
-                  {doc.file_url && (
-                    <a href={doc.file_url} download className="flex-1">
-                      <Button variant="outline" size="sm" className="w-full">
-                        <Download className="w-4 h-4 ml-2" />تحميل
-                      </Button>
-                    </a>
-                  )}
+                  {(() => {
+                    const openHref = safeHttpUrl(doc.file_url || doc.external_url);
+                    const downloadHref = safeHttpUrl(doc.file_url);
+                    return (
+                      <>
+                        {openHref ? (
+                          <a href={openHref} target="_blank" rel="noopener noreferrer" className="flex-1">
+                            <Button variant="outline" size="sm" className="w-full">
+                              <ExternalLink className="w-4 h-4 ml-2" />فتح
+                            </Button>
+                          </a>
+                        ) : (
+                          <Button variant="outline" size="sm" className="flex-1" disabled>
+                            <ExternalLink className="w-4 h-4 ml-2" />رابط غير صالح
+                          </Button>
+                        )}
+                        {downloadHref && (
+                          <a href={downloadHref} download rel="noopener noreferrer" className="flex-1">
+                            <Button variant="outline" size="sm" className="w-full">
+                              <Download className="w-4 h-4 ml-2" />تحميل
+                            </Button>
+                          </a>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
               </CardContent>
             </Card>

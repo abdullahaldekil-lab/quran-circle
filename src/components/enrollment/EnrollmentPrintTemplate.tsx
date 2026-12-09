@@ -17,11 +17,13 @@ const EnrollmentPrintTemplate = ({ data }: Props) => {
     if (!content) return;
     const win = window.open("", "_blank");
     if (!win) return;
-    win.document.write(`
-      <html dir="rtl">
-      <head>
-        <title>استمارة تسجيل - ${data.student_full_name}</title>
-        <style>
+    const doc = win.document;
+    doc.open();
+    doc.write("<!doctype html><html dir=\"rtl\"><head><meta charset=\"utf-8\" /></head><body></body></html>");
+    doc.close();
+    doc.title = `استمارة تسجيل - ${data.student_full_name || ""}`;
+    const style = doc.createElement("style");
+    style.textContent = `
           @page { size: A4; margin: 8mm 10mm; }
           * { box-sizing: border-box; margin: 0; padding: 0; }
           body { font-family: 'Segoe UI', Tahoma, Arial, sans-serif; font-size: 12px; line-height: 1.4; direction: rtl; color: #000; }
@@ -44,14 +46,11 @@ const EnrollmentPrintTemplate = ({ data }: Props) => {
           .sig-line { border-bottom: 1px solid #000; height: 30px; margin-bottom: 4px; }
           .sig-label { font-size: 11.5px; color: #000; font-weight: 600; }
           .footer { text-align: center; margin-top: 8px; font-size: 10px; color: #000; border-top: 1.5px solid #000; padding-top: 4px; }
-        </style>
-      </head>
-      <body>
-        ${content.innerHTML}
-      </body>
-      </html>
-    `);
-    win.document.close();
+    `;
+    doc.head.appendChild(style);
+    for (const child of Array.from(content.childNodes)) {
+      doc.body.appendChild(doc.importNode(child, true));
+    }
     win.print();
   };
 

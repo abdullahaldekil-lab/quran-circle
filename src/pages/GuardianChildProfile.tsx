@@ -59,6 +59,7 @@ const GuardianChildProfile = () => {
         .eq("id", session.user.id)
         .maybeSingle();
       if (!gProfile) { navigate("/guardian-auth"); return; }
+      if (gProfile.approval_status && gProfile.approval_status !== "approved") { navigate("/guardian"); return; }
       setGuardian(gProfile);
 
       const { data: link } = await supabase
@@ -66,6 +67,7 @@ const GuardianChildProfile = () => {
         .select("id")
         .eq("guardian_id", session.user.id)
         .eq("student_id", id)
+        .eq("active", true)
         .maybeSingle();
       if (!link) { navigate("/guardian"); return; }
 

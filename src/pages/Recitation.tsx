@@ -19,10 +19,10 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import StudentNameLink from "@/components/StudentNameLink";
 import { formatDateHijriOnly } from "@/lib/hijri";
 import StudentAnnualPlanCard from "@/components/recitation/StudentAnnualPlanCard";
-import { filterTahfeezOnly } from "@/lib/halaqaType";
 import { emptyBreakdown as sharedEmptyBreakdown, aggregateCounts as sharedAggregate, calcScore as sharedCalcScore } from "@/lib/recitation-scoring";
 import { saveRecitationRecord } from "@/lib/recitation-save";
-import { MUSHAF_TOTAL_PAGES, parsePageRef } from "@/lib/mushaf";
+import { computeTotalMemorizedPages } from "@/lib/memorization";
+import { riyadhToday } from "@/lib/guardianReports";
 import { actualPagesFromRecord, commitmentPercentage, monthNumberFor, progressStatus } from "@/lib/planProgress";
 import { activePlanFor } from "@/lib/planTerm";
 import { useStudentPlan } from "@/hooks/useStudentPlan";
@@ -144,11 +144,6 @@ const Recitation = () => {
     // تحديث المحفوظ التراكمي للطالب
     await updateTotalMemorized(currentStudent.id, form);
 
-    // Auto-progress: advance student level if score >= 80
-    if (totalScore >= 80) {
-      await advanceStudentLevel(currentStudent.id);
-    }
-
     // Send notification to guardians about new recitation
     const { data: guardianLinks } = await supabase.from("guardian_students").select("guardian_id").eq("student_id", currentStudent.id).eq("active", true);
     if (guardianLinks && guardianLinks.length > 0) {
@@ -184,7 +179,7 @@ const Recitation = () => {
     const pages = actualPagesFromRecord(recited);
     if (pages.total <= 0) return;
 
-    const today = new Date().toISOString().split("T")[0];
+    const today = riyadhToday();
     const { data: plans } = await supabase
       .from("student_annual_plans")
       .select("id, start_date, end_date, status, term, daily_target_pages, working_days_per_week")
@@ -222,40 +217,77 @@ const Recitation = () => {
 
     // Upsert rather than update-if-exists: the month row may not have been created
     // when the plan was drawn up, and the old code silently skipped that case.
-    await supabase
+    const { error: progressErr } = await supabase
       .from("student_plan_progress")
       .upsert(payload, { onConflict: "plan_id,month_number" });
+    if (progressErr) {
+      console.error("Plan progress upsert error:", progressErr);
+    }
   };
 
   /**
-   * Keep `students.total_memorized_pages` current. Nothing wrote to it before, so every
-   * "X / 604" bar and the ختم counter were permanently zero.
+   * Keep `students.total_memorized_pages` current using distinct memorized page ranges
+   * (so Juz Amma / reverse-order memorization counts actual pages rather than jumping to 604)
+   * and ignoring free-text surah/ayah strings that do not specify an explicit mushaf page.
    */
-  const updateTotalMemorized = async (studentId: string, recited: typeof form) => {
-    const newEnd = parsePageRef(recited.memorized_to);
-    if (newEnd == null) return;
+  const isExplicitPageRef = (text?: string | null): boolean => {
+    const raw = String(text ?? "").trim();
+    if (!raw) return false;
+    return /^\d{1,3}$/.test(raw) || /(?:صفحة|صفحه|ص\.?\s*)\s*\d{1,3}/.test(raw);
+  };
 
-    const [{ data: student }, { data: baseline }] = await Promise.all([
+  const updateTotalMemorized = async (studentId: string, recited: typeof form) => {
+    if (!isExplicitPageRef(recited.memorized_from) && !isExplicitPageRef(recited.memorized_to)) return;
+
+    const [{ data: student }, { data: baseline }, { data: records }] = await Promise.all([
       supabase.from("students").select("total_memorized_pages").eq("id", studentId).maybeSingle(),
       (supabase as any)
         .from("student_memorization_baseline")
         .select("baseline_pages, baseline_up_to_page")
         .eq("student_id", studentId)
         .maybeSingle(),
+      supabase
+        .from("recitation_records")
+        .select("memorized_from, memorized_to")
+        .eq("student_id", studentId)
+        .not("memorized_to", "is", null)
+        .limit(2000),
     ]);
 
-    const basePages = Number(baseline?.baseline_pages) || 0;
-    const baseUpTo = Number(baseline?.baseline_up_to_page) || 0;
-    // Pages up to the newly recited position, counted once: the baseline covers
-    // everything up to its own position, and the rest is what lies beyond it.
-    const derived = basePages + Math.max(0, newEnd - Math.max(baseUpTo, 0));
-    const next = Math.min(MUSHAF_TOTAL_PAGES, derived);
+    const explicitRanges = (records || [])
+      .filter((r: any) => isExplicitPageRef(r.memorized_from) || isExplicitPageRef(r.memorized_to))
+      .map((r: any) => ({
+        from: isExplicitPageRef(r.memorized_from) ? r.memorized_from : null,
+        to: isExplicitPageRef(r.memorized_to) ? r.memorized_to : null,
+      }));
+
+    if (isExplicitPageRef(recited.memorized_from) || isExplicitPageRef(recited.memorized_to)) {
+      explicitRanges.push({
+        from: isExplicitPageRef(recited.memorized_from) ? recited.memorized_from : null,
+        to: isExplicitPageRef(recited.memorized_to) ? recited.memorized_to : null,
+      });
+    }
+
+    const next = computeTotalMemorizedPages(
+      {
+        pages: Number(baseline?.baseline_pages) || 0,
+        upToPage: baseline?.baseline_up_to_page != null ? Number(baseline.baseline_up_to_page) : null,
+        source: "plan",
+      },
+      explicitRanges,
+    );
 
     // Never move the total backwards — a teacher revisiting an earlier page is
     // reviewing, not un-memorizing.
     if (next <= (student?.total_memorized_pages || 0)) return;
 
-    await supabase.from("students").update({ total_memorized_pages: next }).eq("id", studentId);
+    const { error: memErr } = await supabase
+      .from("students")
+      .update({ total_memorized_pages: next })
+      .eq("id", studentId);
+    if (memErr) {
+      console.error("Total memorized update error:", memErr);
+    }
   };
 
   /**
@@ -274,7 +306,7 @@ const Recitation = () => {
         .maybeSingle();
       if (!en) return;
 
-      const today = new Date().toISOString().split("T")[0];
+      const today = riyadhToday();
       const counts = aggregateCounts(recited.mistakes_breakdown);
       const joinRange = (from: string, to: string) =>
         from && to ? `${from} - ${to}` : from || to || null;
@@ -307,56 +339,19 @@ const Recitation = () => {
         } else {
           merged.execution = values.execution;
         }
-        await supabase.from("madarij_daily_progress").update(merged).eq("id", existing.id);
+        const { error: updErr } = await supabase.from("madarij_daily_progress").update(merged).eq("id", existing.id);
+        if (updErr) console.error("Madarij daily progress update error:", updErr);
       } else {
-        await supabase.from("madarij_daily_progress").insert({
+        const { error: insErr } = await supabase.from("madarij_daily_progress").insert({
           ...values,
           enrollment_id: en.id,
           student_id: studentId,
           progress_date: today,
         });
+        if (insErr) console.error("Madarij daily progress insert error:", insErr);
       }
     } catch (err) {
       console.error("Madarij daily progress sync error:", err);
-    }
-  };
-
-  /**
-   * الترقية التلقائية داخل برنامج مدارج: عند إتقان التسميع ينتقل الطالب
-   * للحزب التالي، والجزء يُحسب تلقائياً (كل جزء = حزبان).
-   */
-  const advanceStudentLevel = async (studentId: string) => {
-    try {
-      const { data: en } = await supabase
-        .from("madarij_enrollments")
-        .select("id, hizb_number, part_number")
-        .eq("student_id", studentId)
-        .eq("status", "active")
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (!en) return;
-
-      const currentHizb = Number(en.hizb_number) || 1;
-      if (currentHizb >= 60) {
-        await supabase
-          .from("madarij_enrollments")
-          .update({ status: "completed", end_date: new Date().toISOString().split("T")[0] })
-          .eq("id", en.id);
-        toast.success("🎓 أتم الطالب مسار الحفظ كاملاً في برنامج مدارج");
-        return;
-      }
-
-      const nextHizb = currentHizb + 1;
-      const nextPart = Math.max(1, Math.min(30, Math.ceil(nextHizb / 2)));
-      const { error } = await supabase
-        .from("madarij_enrollments")
-        .update({ hizb_number: nextHizb, part_number: nextPart })
-        .eq("id", en.id);
-      if (error) throw error;
-      toast.info(`تم الانتقال للحزب ${nextHizb} (الجزء ${nextPart}) تلقائياً في برنامج مدارج`);
-    } catch (err) {
-      console.error("Auto-progress error:", err);
     }
   };
 

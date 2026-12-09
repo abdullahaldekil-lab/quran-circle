@@ -13,6 +13,7 @@ const GuardianSettings = () => {
   const [guardian, setGuardian] = useState<any>(null);
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
+  const [oldPassword, setOldPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [saving, setSaving] = useState(false);
   const [changingPwd, setChangingPwd] = useState(false);
@@ -39,13 +40,27 @@ const GuardianSettings = () => {
   };
 
   const changePassword = async () => {
-    if (newPassword.length < 6) { toast.error("كلمة المرور قصيرة"); return; }
+    if (!oldPassword) { toast.error("يجب إدخال كلمة المرور الحالية"); return; }
+    if (newPassword.length < 8) { toast.error("كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل"); return; }
     setChangingPwd(true);
-    const { error } = await supabase.auth.updateUser({ password: newPassword });
-    setChangingPwd(false);
-    if (error) { toast.error(error.message); return; }
-    setNewPassword("");
-    toast.success("تم تغيير كلمة المرور");
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.user?.email) throw new Error("جلسة غير صالحة");
+      const { error: verifyErr } = await supabase.auth.signInWithPassword({
+        email: session.user.email,
+        password: oldPassword,
+      });
+      if (verifyErr) throw new Error("كلمة المرور الحالية غير صحيحة");
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) throw error;
+      setOldPassword("");
+      setNewPassword("");
+      toast.success("تم تغيير كلمة المرور");
+    } catch (err: any) {
+      toast.error(err?.message || "تعذر تغيير كلمة المرور");
+    } finally {
+      setChangingPwd(false);
+    }
   };
 
   return (
@@ -74,7 +89,11 @@ const GuardianSettings = () => {
           <CardHeader><CardTitle className="text-base">تغيير كلمة المرور</CardTitle></CardHeader>
           <CardContent className="space-y-3">
             <div>
-              <Label>كلمة المرور الجديدة</Label>
+              <Label>كلمة المرور الحالية</Label>
+              <Input type="password" value={oldPassword} onChange={(e) => setOldPassword(e.target.value)} dir="ltr" />
+            </div>
+            <div>
+              <Label>كلمة المرور الجديدة (8 أحرف على الأقل)</Label>
               <Input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} dir="ltr" />
             </div>
             <Button onClick={changePassword} disabled={changingPwd} className="w-full" variant="secondary">

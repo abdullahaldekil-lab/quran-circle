@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import GuardianLayout from "@/components/GuardianLayout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -14,6 +15,7 @@ import type { Database } from "@/integrations/supabase/types";
 type LinkRequest = Database["public"]["Tables"]["guardian_link_requests"]["Row"];
 
 const GuardianLinkRequest = () => {
+  const navigate = useNavigate();
   const [requests, setRequests] = useState<LinkRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -24,14 +26,16 @@ const GuardianLinkRequest = () => {
 
   const load = useCallback(async () => {
     const { data: { session } } = await supabase.auth.getSession();
-    if (!session) return;
+    if (!session) { navigate("/guardian-auth"); return; }
     const { data: gp, error: e1 } = await supabase
       .from("guardian_profiles")
-      .select("full_name")
+      .select("full_name, approval_status")
       .eq("id", session.user.id)
       .maybeSingle();
     if (e1) toast.error("خطأ في تحميل بيانات الحساب");
-    setGuardianName(gp?.full_name || "");
+    if (!gp) { navigate("/guardian-auth"); return; }
+    if (gp.approval_status && gp.approval_status !== "approved") { navigate("/guardian"); return; }
+    setGuardianName(gp.full_name || "");
     const { data, error: e2 } = await supabase
       .from("guardian_link_requests")
       .select("*")
@@ -40,7 +44,7 @@ const GuardianLinkRequest = () => {
     if (e2) toast.error("خطأ في تحميل الطلبات");
     setRequests((data as LinkRequest[]) || []);
     setLoading(false);
-  }, []);
+  }, [navigate]);
 
   useEffect(() => { load(); }, [load]);
 

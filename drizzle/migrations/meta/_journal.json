@@ -295,6 +295,13 @@
       "when": 1796802609606,
       "tag": "0041_null_safe_can_purge_students",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1796821200000,
+      "tag": "0042_security_hardening",
+      "breakpoints": true
     }
   ]
 }

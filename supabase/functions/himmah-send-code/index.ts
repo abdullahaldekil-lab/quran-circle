@@ -18,8 +18,8 @@ Deno.serve(async (req) => {
     const auth = req.headers.get('Authorization');
     if (!auth?.startsWith('Bearer ')) return json({ error: 'غير مصرح' }, 401);
     const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!, { global: { headers: { Authorization: auth } } });
-    const { data: claims, error: claimsError } = await supabase.auth.getClaims(auth.slice(7));
-    if (claimsError || !claims?.claims?.sub) return json({ error: 'غير مصرح' }, 401);
+    const { data: userData, error: userError } = await supabase.auth.getUser(auth.slice(7));
+    if (userError || !userData?.user?.id) return json({ error: 'غير مصرح' }, 401);
     const parsed = Body.safeParse(await req.json());
     if (!parsed.success) return json({ error: parsed.error.flatten().fieldErrors }, 400);
     const { day_id, reviewer_id, message } = parsed.data;
@@ -34,7 +34,7 @@ Deno.serve(async (req) => {
     if (!url || !token) return json({ configured: false });
     const to = phone.startsWith('05') ? `966${phone.slice(1)}` : phone;
     const res = await fetch(`${url}/send`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ to, message }) });
-    if (!res.ok) { const details = await res.text(); console.error(`WhatsApp send failed [${res.status}]: ${details}`); return json({ configured: true, sent: false, status: res.status, details }, 502); }
+    if (!res.ok) { const details = await res.text(); console.error(`WhatsApp send failed [${res.status}]: ${details}`); return json({ configured: true, sent: false, status: res.status }, 502); }
     return json({ configured: true, sent: true });
   } catch (e) {
     console.error(e);

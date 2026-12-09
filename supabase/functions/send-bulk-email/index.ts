@@ -25,13 +25,13 @@ Deno.serve(async (req) => {
     const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
     const resendApiKey = Deno.env.get("RESEND_API_KEY");
 
-    // Verify caller
+    // Verify caller against GoTrue (enforces ban/revocation status)
     const userClient = createClient(supabaseUrl, anonKey, {
       global: { headers: { Authorization: authHeader } },
     });
     const token = authHeader.replace("Bearer ", "");
-    const { data: claimsData, error: claimsError } = await userClient.auth.getClaims(token);
-    if (claimsError || !claimsData?.claims) {
+    const { data: authData, error: authError } = await userClient.auth.getUser(token);
+    if (authError || !authData?.user) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), {
         status: 401,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -40,14 +40,14 @@ Deno.serve(async (req) => {
 
     const adminClient = createClient(supabaseUrl, serviceRoleKey);
 
-    // Only a manager may send mass email — the frontend route guard is not enough.
-    const callerId = claimsData.claims.sub as string;
+    // Only an active manager may send mass email — the frontend route guard is not enough.
+    const callerId = authData.user.id;
     const { data: callerProfile } = await adminClient
       .from("profiles")
-      .select("role")
+      .select("role, active")
       .eq("id", callerId)
       .maybeSingle();
-    if (callerProfile?.role !== "manager") {
+    if (callerProfile?.role !== "manager" || callerProfile?.active !== true) {
       return new Response(JSON.stringify({ error: "Forbidden" }), {
         status: 403,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -56,17 +56,34 @@ Deno.serve(async (req) => {
 
     const { recipientIds, subject, body } = await req.json();
 
-
-    if (!recipientIds?.length || !subject || !body) {
+    if (!Array.isArray(recipientIds) || !recipientIds.length || typeof subject !== "string" || typeof body !== "string" || !subject.trim() || !body.trim()) {
       return new Response(JSON.stringify({ error: "Missing required fields" }), {
         status: 400,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
+    const uniqueRecipientIds = Array.from(
+      new Set(recipientIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0))
+    ).slice(0, 200);
+
+    if (!uniqueRecipientIds.length) {
+      return new Response(JSON.stringify({ error: "No valid recipients" }), {
+        status: 400,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    const escapeHtml = (str: string) =>
+      str.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
+    const safeSubject = subject.trim().slice(0, 200);
+    const safeBody = body.trim().slice(0, 10000);
+    const escapedSubject = escapeHtml(safeSubject);
+    const escapedBody = escapeHtml(safeBody);
+
     // Get user emails
     const emailResults: { userId: string; email: string }[] = [];
-    for (const userId of recipientIds) {
+    for (const userId of uniqueRecipientIds) {
       const { data: userData } = await adminClient.auth.admin.getUserById(userId);
       if (userData?.user?.email) {
         emailResults.push({ userId, email: userData.user.email });
@@ -98,14 +115,14 @@ Deno.serve(async (req) => {
             body: JSON.stringify({
               from: "مجمع حويلان <admin@quran-circle.enter.com.sa>",
               to: [email],
-              subject,
+              subject: safeSubject,
               html: `<div dir="rtl" style="font-family: 'IBM Plex Sans Arabic', Arial, sans-serif; padding: 20px; max-width: 600px; margin: auto;">
                 <div style="background: #1a5c3a; color: white; padding: 20px; border-radius: 8px 8px 0 0; text-align: center;">
                   <h2 style="margin: 0;">مجمع حويلان لتحفيظ القرآن الكريم</h2>
                 </div>
                 <div style="background: white; padding: 24px; border: 1px solid #e5e5e5; border-top: none; border-radius: 0 0 8px 8px;">
-                  <h3 style="color: #1a5c3a; margin-top: 0;">${subject}</h3>
-                  <p style="line-height: 1.8; color: #333; white-space: pre-wrap;">${body}</p>
+                  <h3 style="color: #1a5c3a; margin-top: 0;">${escapedSubject}</h3>
+                  <p style="line-height: 1.8; color: #333; white-space: pre-wrap;">${escapedBody}</p>
                 </div>
                 <p style="text-align: center; color: #999; font-size: 12px; margin-top: 16px;">
                   هذه رسالة آلية من نظام مجمع حويلان
@@ -134,11 +151,11 @@ Deno.serve(async (req) => {
 
       notifications.push({
         user_id: userId,
-        title: subject,
-        body,
+        title: safeSubject,
+        body: safeBody,
         channel: "email",
         status: emailStatus,
-        meta_data: { email, source: "bulk_email", sent_by: claimsData.claims.sub },
+        meta_data: { email, source: "bulk_email", sent_by: callerId },
       });
     }
 

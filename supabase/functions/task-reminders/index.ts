@@ -11,6 +11,7 @@
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
 import { dispatchNotification, isAuthorizedCronCall } from "../_shared/notify.ts";
+import { riyadhToday } from "../_shared/prayer.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -43,15 +44,18 @@ Deno.serve(async (req) => {
     let dryRun = false;
     try {
       const body = await req.json();
-      if (typeof body?.sinceDays === "number") sinceDays = body.sinceDays;
+      if (typeof body?.sinceDays === "number" && Number.isFinite(body.sinceDays)) {
+        sinceDays = Math.min(Math.max(Math.trunc(body.sinceDays), 1), 90);
+      }
       dryRun = body?.dryRun === true;
     } catch {
       // no body is fine
     }
 
-    const now = new Date().toISOString();
-    const todayDate = now.split("T")[0];
-    const since = new Date(Date.now() - sinceDays * 86400000).toISOString().split("T")[0];
+    const nowDate = new Date();
+    const now = nowDate.toISOString();
+    const todayDate = riyadhToday(nowDate);
+    const since = riyadhToday(new Date(nowDate.getTime() - sinceDays * 86400000));
     const results: string[] = [];
 
     // 1. Reminders that have come due

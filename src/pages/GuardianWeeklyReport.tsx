@@ -14,7 +14,7 @@ import { openWhatsapp, normalizeWhatsappNumber } from "@/lib/whatsapp";
 import { reportRange, riyadhToday } from "@/lib/guardianReports";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
-type Row = { id: string; full_name: string; guardian_name: string | null; guardian_phone: string | null; absent: number; late: number; present: number; recCount: number; recAvg: number | null; behavior: number };
+type Row = { id: string; full_name: string; guardian_name: string | null; guardian_phone: string | null; absent: number; excused: number; late: number; present: number; recCount: number; recAvg: number | null; behavior: number };
 
 const GuardianWeeklyReport = () => {
   const { isTeacher } = useRole();
@@ -33,42 +33,64 @@ const GuardianWeeklyReport = () => {
   const [onlyAbsent, setOnlyAbsent] = useState(false);
 
   useEffect(() => { try { setSent(JSON.parse(localStorage.getItem(sentKey) || "{}")); } catch { setSent({}); } }, [sentKey]);
-  const markSent = (id: string) => setSent((s) => { const n = { ...s, [id]: true }; localStorage.setItem(sentKey, JSON.stringify(n)); return n; });
+  const markSent = (id: string) => setSent((s) => {
+    const n = { ...s, [id]: true };
+    try { localStorage.setItem(sentKey, JSON.stringify(n)); } catch { /* ignore storage quota */ }
+    return n;
+  });
 
   useEffect(() => { fetchMyHalaqat(isTeacher).then((l) => { setHalaqat(l); if (l[0]) setHalaqaId((p) => p || l[0].id); }); }, [isTeacher]);
 
   useEffect(() => {
     if (!halaqaId) return;
+    if (range.from > range.to) {
+      toast.error("تاريخ البداية يجب ألا يتجاوز تاريخ النهاية");
+      setRows([]);
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
     setLoading(true);
     (async () => {
-      const { data: sts } = await supabase.from("students").select("id, full_name, guardian_name, guardian_phone").eq("halaqa_id", halaqaId).eq("status", "active").order("full_name");
+      const { data: sts, error: stErr } = await supabase.from("students").select("id, full_name, guardian_name, guardian_phone").eq("halaqa_id", halaqaId).eq("status", "active").order("full_name");
+      if (cancelled) return;
+      if (stErr) { toast.error("تعذر تحميل قائمة الطلاب"); setLoading(false); return; }
       const ids = (sts || []).map((s) => s.id);
-      const [{ data: att }, { data: rec }, { data: beh }] = await Promise.all([
-        ids.length ? supabase.from("attendance").select("student_id, status").in("student_id", ids).gte("attendance_date", range.from).lte("attendance_date", range.to) : Promise.resolve({ data: [] as any[] }),
-        ids.length ? supabase.from("recitation_records").select("student_id, total_score").in("student_id", ids).gte("record_date", range.from).lte("record_date", range.to) : Promise.resolve({ data: [] as any[] }),
-        ids.length ? supabase.from("student_behavior").select("student_id, points").in("student_id", ids).gte("eval_date", range.from).lte("eval_date", range.to) : Promise.resolve({ data: [] as any[] }),
+      const [attRes, recRes, behRes] = await Promise.all([
+        ids.length ? supabase.from("attendance").select("student_id, status").in("student_id", ids).gte("attendance_date", range.from).lte("attendance_date", range.to) : Promise.resolve({ data: [] as any[], error: null }),
+        ids.length ? supabase.from("recitation_records").select("student_id, total_score").in("student_id", ids).gte("record_date", range.from).lte("record_date", range.to) : Promise.resolve({ data: [] as any[], error: null }),
+        ids.length ? supabase.from("student_behavior").select("student_id, points").in("student_id", ids).gte("eval_date", range.from).lte("eval_date", range.to) : Promise.resolve({ data: [] as any[], error: null }),
       ]);
+      if (cancelled) return;
+      if (attRes.error || recRes.error || behRes.error) {
+        toast.error("تعذر تحميل بعض بيانات التقرير");
+      }
+      const att = attRes.data || [];
+      const rec = recRes.data || [];
+      const beh = behRes.data || [];
       setRows((sts || []).map((s) => {
-        const a = (att || []).filter((x: any) => x.student_id === s.id);
-        const r = (rec || []).filter((x: any) => x.student_id === s.id && x.total_score != null);
+        const a = att.filter((x: any) => x.student_id === s.id);
+        const r = rec.filter((x: any) => x.student_id === s.id && x.total_score != null);
         return {
           ...s,
           absent: a.filter((x: any) => x.status === "absent").length,
+          excused: a.filter((x: any) => x.status === "excused").length,
           late: a.filter((x: any) => x.status === "late" || x.status === "late_excused").length,
           present: a.filter((x: any) => x.status === "present").length,
           recCount: r.length,
           recAvg: r.length ? Math.round(r.reduce((t: number, x: any) => t + Number(x.total_score), 0) / r.length) : null,
-          behavior: (beh || []).filter((x: any) => x.student_id === s.id).reduce((t: number, x: any) => t + x.points, 0),
+          behavior: beh.filter((x: any) => x.student_id === s.id).reduce((t: number, x: any) => t + x.points, 0),
         };
       }));
       setLoading(false);
     })();
+    return () => { cancelled = true; };
   }, [halaqaId, range.from, range.to]);
 
   const halaqaName = halaqat.find((h) => h.id === halaqaId)?.name || "";
   const buildMsg = (r: Row) =>
     `السلام عليكم ${r.guardian_name || "ولي الأمر"}\nالتقرير ${mode === "daily" ? "اليومي" : "الأسبوعي"} للطالب: ${r.full_name} — ${halaqaName}\n${mode === "daily" ? `التاريخ: ${date}` : `الفترة: ${from} إلى ${to}`}\n\n` +
-    `الحضور: ${r.present} يوم\nالغياب: ${r.absent} يوم\nالتأخر: ${r.late} مرة\n` +
+    `الحضور: ${r.present} يوم\nالغياب: ${r.absent} يوم${r.excused > 0 ? `\nالاستئذان: ${r.excused} يوم` : ""}\nالتأخر: ${r.late} مرة\n` +
     `التسميع: ${r.recCount} مرة${r.recAvg != null ? ` — متوسط الدرجة ${r.recAvg}` : ""}\n` +
     `نقاط السلوك: ${r.behavior > 0 ? "+" : ""}${r.behavior}\n\n` +
     (r.absent > 0 ? "نأمل متابعة انتظام الطالب في الحضور.\n" : "شكرًا لمتابعتكم، نسأل الله له التوفيق.\n");
@@ -106,7 +128,7 @@ const GuardianWeeklyReport = () => {
           </div>
           <div className="flex gap-2">
             <Button onClick={sendNextAbsent} disabled={!absentQueue.length || loading}><Send className="w-4 h-4 ml-2" />{absentQueue.length ? "فتح رسالة الغائب التالي" : "فُتحت جميع الرسائل"}</Button>
-            <Button variant="outline" onClick={() => { localStorage.removeItem(sentKey); setSent({}); }}>إعادة التعيين</Button>
+            <Button variant="outline" onClick={() => { try { localStorage.removeItem(sentKey); } catch { /* ignore */ } setSent({}); }}>إعادة التعيين</Button>
           </div>
         </CardContent></Card>
       )}

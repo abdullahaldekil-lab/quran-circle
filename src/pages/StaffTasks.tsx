@@ -154,6 +154,7 @@ const StaffTasks = ({ embedded = false }: StaffTasksProps = {}) => {
       osc.start();
       gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.4);
       osc.stop(audioCtx.currentTime + 0.4);
+      osc.onended = () => { void audioCtx.close().catch(() => {}); };
     } catch {
       // Audio context might not be available or permitted
     }

@@ -23,6 +23,8 @@ const Madarij = () => {
   const [tracks, setTracks] = useState<any[]>([]);
   const [enrollments, setEnrollments] = useState<any[]>([]);
   const [activePlans, setActivePlans] = useState<any[]>([]);
+  const [activeEnrollments, setActiveEnrollments] = useState(0);
+  const [completedEnrollments, setCompletedEnrollments] = useState(0);
   const [loading, setLoading] = useState(true);
   const [trackDialogOpen, setTrackDialogOpen] = useState(false);
   const [editingTrack, setEditingTrack] = useState<any>(null);
@@ -33,17 +35,21 @@ const Madarij = () => {
 
   const fetchData = async () => {
     setLoading(true);
-    const [tracksRes, enrollRes, plansRes] = await Promise.all([
+    const [tracksRes, enrollRes, plansRes, activeCountRes, completedCountRes] = await Promise.all([
       supabase.from("madarij_tracks").select("*").eq("active", true).order("created_at"),
       supabase.from("madarij_enrollments").select("*, students(full_name, halaqat(name)), madarij_tracks!madarij_enrollments_track_id_fkey(name)").order("created_at", { ascending: false }).limit(50),
       supabase.from("student_annual_plans")
         .select("id, student_id, halaqa_id, plan_type, start_date, end_date, total_target_pages, students(full_name), halaqat(name)")
         .eq("status", "active")
         .order("created_at", { ascending: false }),
+      supabase.from("madarij_enrollments").select("id", { count: "exact", head: true }).eq("status", "active"),
+      supabase.from("madarij_enrollments").select("id", { count: "exact", head: true }).eq("status", "completed"),
     ]);
     setTracks(tracksRes.data || []);
     setEnrollments(enrollRes.data || []);
     setActivePlans(plansRes.data || []);
+    setActiveEnrollments(activeCountRes.count ?? (enrollRes.data || []).filter((e: any) => e.status === "active").length);
+    setCompletedEnrollments(completedCountRes.count ?? (enrollRes.data || []).filter((e: any) => e.status === "completed").length);
     setLoading(false);
   };
 
@@ -84,9 +90,6 @@ const Madarij = () => {
     setDeleteTrackId(null);
     fetchData();
   };
-
-  const activeEnrollments = enrollments.filter(e => e.status === "active").length;
-  const completedEnrollments = enrollments.filter(e => e.status === "completed").length;
 
   if (loading) {
     return (

@@ -525,7 +525,7 @@ export default function StudentPortal() {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => window.open(externalUrl, "_blank")}
+                  onClick={() => window.open(externalUrl, "_blank", "noopener,noreferrer")}
                 >
                   <ExternalLink className="w-4 h-4 ml-1" />
                   فتح في تبويب جديد

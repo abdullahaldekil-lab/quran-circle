@@ -34,30 +34,52 @@ Deno.serve(async (req) => {
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
 
-    // Verify caller
+    // Verify caller against GoTrue (enforces active session / ban status)
     const userClient = createClient(supabaseUrl, anonKey, {
       global: { headers: { Authorization: authHeader } },
     });
     const token = authHeader.replace("Bearer ", "");
-    const { data: claimsData, error: claimsError } = await userClient.auth.getClaims(token);
-    if (claimsError || !claimsData?.claims) {
+    const { data: authData, error: authError } = await userClient.auth.getUser(token);
+    if (authError || !authData?.user) {
       return json({ error: "Unauthorized" }, 401);
     }
 
     const adminClient = createClient(supabaseUrl, serviceRoleKey);
 
-    // Only staff may dispatch notifications to other users.
-    // Guardians and plain users must never be able to notify arbitrary accounts.
-    const callerId = claimsData.claims.sub as string;
-    const { data: isStaff } = await adminClient.rpc("is_staff", { _user_id: callerId });
-    if (!isStaff) {
+    // Only active staff may dispatch notifications to other users.
+    const callerId = authData.user.id;
+    const { data: callerProfile } = await adminClient
+      .from("profiles")
+      .select("role, active, is_staff")
+      .eq("id", callerId)
+      .maybeSingle();
+
+    if (!callerProfile?.active || !callerProfile?.is_staff) {
       return json({ error: "Forbidden" }, 403);
     }
 
     const params = (await req.json()) as DispatchParams;
+    const rawRecipients = Array.isArray(params.recipientIds) ? params.recipientIds : [];
+    const uniqueRecipients = Array.from(
+      new Set(rawRecipients.filter((id): id is string => typeof id === "string" && id.trim().length > 0))
+    );
+    const isAdminBroadcaster = ["manager", "secretary", "supervisor", "assistant_supervisor", "admin_staff"].includes(
+      callerProfile.role || ""
+    );
+    const maxRecipients = isAdminBroadcaster ? 200 : 50;
+    if (!uniqueRecipients.length || uniqueRecipients.length > maxRecipients) {
+      return json({ error: `عدد المستلمين غير صالح (الحد الأقصى ${maxRecipients})` }, 400);
+    }
 
+    const adminOnlyTemplates = new Set(["STAFF_ABSENT", "STAFF_LATE", "GENERAL_ANNOUNCEMENT"]);
+    if (!isAdminBroadcaster && adminOnlyTemplates.has(params.templateCode)) {
+      return json({ error: "Forbidden template for role" }, 403);
+    }
 
-    const result = await dispatchNotification(adminClient, params);
+    const result = await dispatchNotification(adminClient, {
+      ...params,
+      recipientIds: uniqueRecipients,
+    });
 
     if (!result.success) {
       const notFound = result.error?.startsWith("Template not found");

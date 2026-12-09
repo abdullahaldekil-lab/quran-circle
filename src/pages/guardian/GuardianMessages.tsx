@@ -33,9 +33,10 @@ const GuardianMessages = () => {
 
     const { data: gp } = await supabase.from("guardian_profiles").select("*").eq("id", session.user.id).maybeSingle();
     if (!gp) { navigate("/guardian-auth"); return; }
+    if (gp.approval_status && gp.approval_status !== "approved") { navigate("/guardian"); return; }
     setGuardian(gp);
 
-    const { data: links } = await supabase.from("guardian_students").select("student_id").eq("guardian_id", session.user.id);
+    const { data: links } = await supabase.from("guardian_students").select("student_id").eq("guardian_id", session.user.id).eq("active", true);
     if (links?.length) {
       const ids = links.map(l => l.student_id);
       const { data: kids } = await supabase.from("students").select("id, full_name").in("id", ids);

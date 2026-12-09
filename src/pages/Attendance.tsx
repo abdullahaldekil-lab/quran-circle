@@ -11,6 +11,7 @@ import type { Database } from "@/integrations/supabase/types";
 import { useTeacherHalaqat } from "@/hooks/useTeacherHalaqat";
 import { useAuth } from "@/hooks/useAuth";
 import { useRole } from "@/hooks/useRole";
+import { riyadhToday } from "@/lib/guardianReports";
 import { useAcademicCalendar } from "@/hooks/useAcademicCalendar";
 import AttendanceCalendar from "@/components/AttendanceCalendar";
 import { sendNotification } from "@/utils/sendNotification";
@@ -61,14 +62,14 @@ const Attendance = () => {
   const [countdown, setCountdown] = useState("");
   const [countdownColor, setCountdownColor] = useState("text-primary");
   const [now, setNow] = useState(new Date());
-  const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [selectedDate, setSelectedDate] = useState(() => riyadhToday());
   const [showCalendar, setShowCalendar] = useState(false);
 
-  const todayStr = new Date().toISOString().split("T")[0];
+  const todayStr = riyadhToday();
   const isToday = selectedDate === todayStr;
 
-  // Admin = manager or secretary/admin_staff — no time restrictions
-  const isAdmin = isManager || isAdminStaff || isSupervisor;
+  // Admin = manager or secretary/admin_staff — no time restrictions (supervisors are read-only)
+  const isAdmin = isManager || isAdminStaff;
 
   // Edit permission logic
   const canEditDate = useCallback((dateStr: string): boolean => {
@@ -354,7 +355,8 @@ const Attendance = () => {
           edited_by: user.id,
         }));
       if (auditEntries.length > 0) {
-        await supabase.from("attendance_audit_log").insert(auditEntries);
+        const { error: auditErr } = await supabase.from("attendance_audit_log").insert(auditEntries);
+        if (auditErr) console.error("Attendance audit log error:", auditErr);
       }
     }
 
@@ -394,20 +396,27 @@ const Attendance = () => {
           guardiansByStudent.set(l.student_id, list);
         });
 
+        const notifJobs: Array<{ recipients: string[]; promise: Promise<unknown> }> = [];
         for (const stage of ["absent", "late"] as const) {
           for (const sid of byStage[stage]) {
             if (alreadySent.has(`${sid}:${stage}`)) continue;
             const student = students.find((s: any) => s.id === sid);
             const recipients = guardiansByStudent.get(sid) || [];
             if (!student || recipients.length === 0) continue;
-            await sendNotification({
-              templateCode: stage === "absent" ? "STUDENT_ABSENT" : "STUDENT_LATE",
-              recipientIds: recipients,
-              variables: { studentName: student.full_name, date: selectedDate },
+            notifJobs.push({
+              recipients,
+              promise: sendNotification({
+                templateCode: stage === "absent" ? "STUDENT_ABSENT" : "STUDENT_LATE",
+                recipientIds: recipients,
+                variables: { studentName: student.full_name, date: selectedDate },
+              }),
             });
-            notificationsSent += recipients.length;
           }
         }
+        const settled = await Promise.allSettled(notifJobs.map((j) => j.promise));
+        settled.forEach((res, idx) => {
+          if (res.status === "fulfilled") notificationsSent += notifJobs[idx].recipients.length;
+        });
       }
     } catch (notifErr) {
       console.error("خطأ في إرسال الإشعارات:", notifErr);
@@ -641,11 +650,11 @@ const Attendance = () => {
                 <p className="text-sm font-bold">{formatTo12h(asrTime)}</p>
               </div>
               <div className="p-2 rounded-lg bg-yellow-50 dark:bg-yellow-950/20">
-                <p className="text-xs text-muted-foreground">حد التأخر (العصر+70د)</p>
+                <p className="text-xs text-muted-foreground">حد التأخر (العصر+{attWindow.tardinessMinutes}د)</p>
                 <p className="text-sm font-bold">{formatTimeFromAsr(attWindow.tardinessMinutes)}</p>
               </div>
               <div className="p-2 rounded-lg bg-red-50 dark:bg-red-950/20">
-                <p className="text-xs text-muted-foreground">إغلاق النافذة (العصر+105د)</p>
+                <p className="text-xs text-muted-foreground">إغلاق النافذة (العصر+{attWindow.windowCloseMinutes}د)</p>
                 <p className="text-sm font-bold">{formatTimeFromAsr(attWindow.windowCloseMinutes)}</p>
               </div>
             </div>
@@ -661,7 +670,7 @@ const Attendance = () => {
 
             {teacherWindow === "before_open" && (
               <p className="text-xs text-center text-muted-foreground">
-                تفتح النافذة عند أذان العصر وتغلق بعد 105 دقائق. بعد 70 دقيقة يُسجَّل الطالب متأخراً.
+                تفتح النافذة عند أذان العصر وتغلق بعد {attWindow.windowCloseMinutes} دقيقة. بعد {attWindow.tardinessMinutes} دقيقة يُسجَّل الطالب متأخراً.
               </p>
             )}
           </CardContent>

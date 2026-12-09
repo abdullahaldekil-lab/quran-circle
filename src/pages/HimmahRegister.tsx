@@ -16,6 +16,7 @@ export default function HimmahRegister() {
   const [name, setName] = useState(''); const [phone, setPhone] = useState(''); const [codeInput, setCodeInput] = useState('');
   const [error, setError] = useState(''); const [busy, setBusy] = useState(false); const [registered, setRegistered] = useState(false);
   const [code, setCode] = useState(() => sessionStorage.getItem(`himmah-code:${dayId}`) || '');
+  useEffect(() => { setCode(sessionStorage.getItem(`himmah-code:${dayId}`) || ''); }, [dayId]);
   const view = useQuery({ queryKey: ['himmah-external', dayId, code], enabled: !!dayId && !!code, retry: false, refetchInterval: 8000, queryFn: () => { if (!dayId) throw new Error('الرابط غير صحيح'); return dashboard(dayId, code); } });
   const logout = () => { sessionStorage.removeItem(`himmah-code:${dayId}`); setCode(''); };
   const [ended, setEnded] = useState('');

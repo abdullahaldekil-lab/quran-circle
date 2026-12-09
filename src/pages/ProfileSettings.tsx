@@ -167,8 +167,14 @@ const ProfileSettings = () => {
     const file = e.target.files?.[0];
     if (!file || !user?.id) return;
 
-    if (!file.type.startsWith("image/")) {
-      toast.error("يجب اختيار ملف صورة");
+    const ALLOWED_AVATAR_MIME: Record<string, string> = {
+      "image/jpeg": "jpg",
+      "image/png": "png",
+      "image/webp": "webp",
+    };
+    const ext = ALLOWED_AVATAR_MIME[file.type];
+    if (!ext) {
+      toast.error("يجب اختيار صورة بصيغة JPG أو PNG أو WebP فقط");
       return;
     }
     if (file.size > 2 * 1024 * 1024) {
@@ -178,12 +184,11 @@ const ProfileSettings = () => {
 
     setAvatarUploading(true);
     try {
-      const ext = file.name.split(".").pop();
       const filePath = `${user.id}/avatar.${ext}`;
 
       const { error: uploadError } = await supabase.storage
         .from("avatars")
-        .upload(filePath, file, { upsert: true });
+        .upload(filePath, file, { upsert: true, contentType: file.type });
       if (uploadError) throw uploadError;
 
       const { data: urlData } = supabase.storage

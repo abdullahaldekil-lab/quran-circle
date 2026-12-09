@@ -296,7 +296,7 @@ const EnrollmentRequests = () => {
   const openWhatsApp = () => {
     const phone = whatsAppPhone.replace(/^0/, "966");
     const url = `https://wa.me/${phone}?text=${encodeURIComponent(whatsAppMsg)}`;
-    window.open(url, "_blank");
+    window.open(url, "_blank", "noopener,noreferrer");
   };
 
   const stats = {
@@ -473,7 +473,7 @@ const EnrollmentRequests = () => {
                               )}
                               <Button aria-label="مراسلة" size="icon" variant="ghost" className="h-7 w-7" onClick={() => {
                                 const phone = r.guardian_phone.replace(/^0/, "966");
-                                window.open(`https://wa.me/${phone}`, "_blank");
+                                window.open(`https://wa.me/${phone}`, "_blank", "noopener,noreferrer");
                               }}>
                                 <MessageCircle className="w-3.5 h-3.5 text-green-600" />
                               </Button>

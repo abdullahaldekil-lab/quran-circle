@@ -1,5 +1,6 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { dispatchNotification, isAuthorizedCronCall } from '../_shared/notify.ts';
+import { riyadhToday } from '../_shared/prayer.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -24,9 +25,8 @@ Deno.serve(async (req) => {
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
     );
 
-    const now = new Date();
-    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1)
-      .toISOString().split('T')[0];
+    const today = riyadhToday();
+    const monthStart = `${today.slice(0, 7)}-01`;
 
     const { data: students } = await supabase
       .from('students')
@@ -55,7 +55,7 @@ Deno.serve(async (req) => {
           .update({
             status: 'inactive',
             inactivation_reason: 'غياب متكرر',
-            inactivation_date: now.toISOString().split('T')[0]
+            inactivation_date: today
           })
           .eq('id', student.id);
         await supabase.from('student_status_log').insert({
@@ -74,7 +74,8 @@ Deno.serve(async (req) => {
         const { data: guardians } = await supabase
           .from('guardian_students')
           .select('guardian_id')
-          .eq('student_id', student.id);
+          .eq('student_id', student.id)
+          .eq('active', true);
 
         // Through the shared dispatcher: the direct insert used to skip the
         // ABSENCE_WARNING template's WhatsApp channel and user preferences entirely.

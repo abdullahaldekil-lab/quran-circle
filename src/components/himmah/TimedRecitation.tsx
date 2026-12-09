@@ -12,19 +12,34 @@ export default function TimedRecitation({ data, participant, token, refresh }: {
   const [tick, setTick] = useState(serverNow());
   useEffect(() => { const timer = setInterval(() => setTick(serverNow()), 1000); return () => clearInterval(timer); }, []);
   useEffect(() => {
-    const stored = localStorage.getItem(`himmah-attempt:${data.day.id}:${participant.id}`);
-    const found = data.attempts.find(a => a.id === stored && ['running', 'ended'].includes(a.status));
+    const key = `himmah-attempt:${data.day.id}:${participant.id}`;
+    const stored = localStorage.getItem(key);
+    const matchingAny = stored ? data.attempts.find(a => a.id === stored) : undefined;
+    const found = matchingAny && ['running', 'ended'].includes(matchingAny.status) ? matchingAny : undefined;
+    // If the server explicitly closed/cancelled the stored attempt, clear it locally.
+    if (matchingAny && !found) {
+      localStorage.removeItem(key);
+      setActive(null);
+      return;
+    }
     // Sync must not reset the timer or overwrite newer local counters for the same attempt.
-    setActive(current => current && found && current.id === found.id ? current : current && !found && current.id === stored ? current : found || null);
+    setActive(current => current && found && current.id === found.id ? current : current && !matchingAny && current.id === stored ? current : found || null);
   }, [data.day.id, participant.id, data.attempts]);
   async function run(action: string, hizb?: number, counts?: { mistakes: number; melodies: number; warnings: number }, quiet = false) {
     if (busy) return false;
     setBusy(true);
     try {
       const result = await attemptAction(action, data.day.id, { participant: participant.id, hizb, request: action === 'start' ? crypto.randomUUID() : undefined, attempt: active?.id, mistakes: counts?.mistakes ?? active?.mistakes, melodies: counts?.melodies ?? active?.melodies, warnings: counts?.warnings ?? active?.warnings, token });
-      setActive(result);
-      localStorage.setItem(`himmah-attempt:${data.day.id}:${participant.id}`, result.id);
-      if (action === 'approve') { toast({ title: 'تم اعتماد وحفظ النتيجة' }); setActive(null); refresh(); }
+      const key = `himmah-attempt:${data.day.id}:${participant.id}`;
+      if (action === 'approve') {
+        localStorage.removeItem(key);
+        toast({ title: 'تم اعتماد وحفظ النتيجة' });
+        setActive(null);
+        refresh();
+      } else {
+        setActive(result);
+        localStorage.setItem(key, result.id);
+      }
       return true;
     } catch (error) { if (!quiet) toast({ title: (error as { message?: string })?.message || 'تعذّر الحفظ، بيانات المحاولة محفوظة', variant: 'destructive' }); return false; }
     finally { setBusy(false); }

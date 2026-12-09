@@ -31,11 +31,12 @@ const GuardianDashboard = () => {
       if (!gProfile) { navigate("/guardian-auth"); return; }
       setGuardian(gProfile);
 
-      // Get linked students
+      // Get active linked students only
       const { data: links } = await supabase
         .from("guardian_students")
         .select("student_id")
-        .eq("guardian_id", session.user.id);
+        .eq("guardian_id", session.user.id)
+        .eq("active", true);
 
       if (links && links.length > 0) {
         const studentIds = links.map((l: any) => l.student_id);

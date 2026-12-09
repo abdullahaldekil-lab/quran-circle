@@ -467,14 +467,7 @@ const AnnualPlanDialog = ({ open, onOpenChange, onSaved, planId = null }: Props)
         if (error) throw error;
         plan = data;
       } else {
-        // Suspend only the plan for the same term — other terms stay active.
-        await (supabase as any)
-          .from("student_annual_plans")
-          .update({ status: "suspended" })
-          .eq("student_id", selectedStudent)
-          .eq("status", "active")
-          .eq("term", term);
-
+        // Insert the new plan FIRST so a failed insert never leaves the student with no active plan.
         const { data, error } = await (supabase as any)
           .from("student_annual_plans")
           .insert({ ...payload, created_by: user?.id })
@@ -482,6 +475,18 @@ const AnnualPlanDialog = ({ open, onOpenChange, onSaved, planId = null }: Props)
           .single();
         if (error) throw error;
         plan = data;
+
+        // Suspend previous active plans for the same term only after the replacement succeeded.
+        const { error: suspErr } = await (supabase as any)
+          .from("student_annual_plans")
+          .update({ status: "suspended" })
+          .eq("student_id", selectedStudent)
+          .eq("status", "active")
+          .eq("term", term)
+          .neq("id", plan.id);
+        if (suspErr) {
+          console.error("Previous plan suspend error:", suspErr);
+        }
       }
       // Monthly rows: keep already recorded progress when editing.
       let existing: any[] = [];

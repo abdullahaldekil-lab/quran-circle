@@ -36,22 +36,30 @@ const BehaviorEvaluation = () => {
 
   useEffect(() => { fetchMyHalaqat(isTeacher).then((l) => { setHalaqat(l); if (l[0]) setHalaqaId((p) => p || l[0].id); }); }, [isTeacher]);
 
-  const load = async () => {
+  const load = async (isCancelled?: () => boolean) => {
     if (!halaqaId) return;
-    const { data: sts } = await supabase.from("students").select("id, full_name").eq("halaqa_id", halaqaId).eq("status", "active").order("full_name");
+    const { data: sts, error: stErr } = await supabase.from("students").select("id, full_name").eq("halaqa_id", halaqaId).eq("status", "active").order("full_name");
+    if (isCancelled?.()) return;
+    if (stErr) { toast.error("تعذر تحميل قائمة الطلاب"); return; }
     setStudents(sts || []);
     const ids = (sts || []).map((s) => s.id);
     if (!ids.length) { setEntries([]); return; }
     const all: Entry[] = [];
     for (let start = 0; ; start += 1000) {
       const { data, error } = await supabase.from("student_behavior").select("id, student_id, eval_date, category, points, note").in("student_id", ids).order("eval_date", { ascending: false }).order("id").range(start, start + 999);
+      if (isCancelled?.()) return;
       if (error) { toast.error("تعذر تحميل نقاط السلوك"); return; }
       all.push(...(data || []));
       if (!data || data.length < 1000) break;
     }
-    setEntries(all);
+    if (!isCancelled?.()) setEntries(all);
   };
-  useEffect(() => { load(); setStudentId(""); }, [halaqaId]);
+  useEffect(() => {
+    let cancelled = false;
+    setStudentId("");
+    void load(() => cancelled);
+    return () => { cancelled = true; };
+  }, [halaqaId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const ranking = useMemo(() => {
     const totals = students.map((s) => {
@@ -78,9 +86,11 @@ const BehaviorEvaluation = () => {
   };
 
   const remove = async (id: string) => {
-    const { error } = await supabase.from("student_behavior").delete().eq("id", id);
-    if (error) return toast.error("تعذر الحذف");
+    if (!window.confirm("هل أنت متأكد من حذف تقييم السلوك هذا؟")) return;
+    const { data, error } = await supabase.from("student_behavior").delete().eq("id", id).select("id");
+    if (error || !data?.length) return toast.error("تعذر الحذف أو لا تملك صلاحية الحذف");
     setEntries((e) => e.filter((x) => x.id !== id));
+    toast.success("تم الحذف");
   };
 
   const name = (id: string) => students.find((s) => s.id === id)?.full_name || "";

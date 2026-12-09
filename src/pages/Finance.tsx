@@ -13,6 +13,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { useToast } from "@/hooks/use-toast";
+import { riyadhToday } from "@/lib/guardianReports";
 import { formatDateHijriOnly, toHijri, HIJRI_MONTHS } from "@/lib/hijri";
 import {
   Plus, DollarSign, TrendingUp, TrendingDown, Wallet,
@@ -66,7 +67,7 @@ const Finance = () => {
     transaction_type: "income" as "income" | "expense",
     category: "",
     amount: "",
-    transaction_date: new Date().toISOString().split("T")[0],
+    transaction_date: riyadhToday(),
     description: "",
     reference_number: "",
   });
@@ -94,19 +95,36 @@ const Finance = () => {
       }
     }
 
-    const txRes = await supabase.from("financial_transactions").select("*, creator:profiles!financial_transactions_created_by_fkey(full_name), approver:profiles!financial_transactions_approved_by_fkey(full_name)").order("transaction_date", { ascending: false });
-    
+    // Paginate through all transactions so balances never silently truncate at PostgREST's 1,000-row cap
+    const allTx: any[] = [];
+    for (let start = 0; ; start += 1000) {
+      const txRes = await supabase
+        .from("financial_transactions")
+        .select("*, creator:profiles!financial_transactions_created_by_fkey(full_name), approver:profiles!financial_transactions_approved_by_fkey(full_name)")
+        .order("transaction_date", { ascending: false })
+        .order("id", { ascending: false })
+        .range(start, start + 999);
+      if (txRes.error) {
+        toast({ title: "خطأ في تحميل المعاملات", description: txRes.error.message, variant: "destructive" });
+        break;
+      }
+      const chunk = txRes.data || [];
+      allTx.push(...chunk);
+      if (chunk.length < 1000) break;
+    }
+
     setAccount(accRes.data);
     if (accRes.data) {
       setAccountForm({ bank_name: accRes.data.bank_name || "", iban: accRes.data.iban || "" });
     }
-    setTransactions(txRes.data || []);
+    setTransactions(allTx);
     setLoading(false);
   };
 
   const createTransaction = async () => {
-    if (!form.category || !form.amount || !form.transaction_date) {
-      toast({ title: "خطأ", description: "يرجى ملء الحقول المطلوبة", variant: "destructive" });
+    const parsedAmount = parseFloat(form.amount);
+    if (!form.category || !form.transaction_date || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      toast({ title: "خطأ", description: "يرجى إدخال مبلغ صحيح أكبر من الصفر وملء جميع الحقول المطلوبة", variant: "destructive" });
       return;
     }
     if (!account) return;
@@ -118,7 +136,7 @@ const Finance = () => {
       account_id: account.id,
       transaction_type: form.transaction_type,
       category: form.category,
-      amount: parseFloat(form.amount),
+      amount: parsedAmount,
       transaction_date: form.transaction_date,
       description: form.description || null,
       reference_number: form.reference_number || null,
@@ -132,14 +150,15 @@ const Finance = () => {
       toast({ title: "خطأ", description: error.message, variant: "destructive" });
     } else {
       // Log audit
-      await supabase.from("financial_audit_log").insert({
+      const { error: auditErr } = await supabase.from("financial_audit_log").insert({
         action: "create_transaction",
-        details: `${form.transaction_type === "income" ? "إيراد" : "مصروف"}: ${form.amount} ر.س - ${INCOME_CATEGORIES[form.category] || EXPENSE_CATEGORIES[form.category] || form.category}`,
+        details: `${form.transaction_type === "income" ? "إيراد" : "مصروف"}: ${parsedAmount} ر.س - ${INCOME_CATEGORIES[form.category] || EXPENSE_CATEGORIES[form.category] || form.category}`,
         performed_by: userId,
       } as any);
+      if (auditErr) console.error("Financial audit log error:", auditErr);
       toast({ title: "تم إضافة المعاملة بنجاح" });
       setCreateOpen(false);
-      setForm({ transaction_type: "income", category: "", amount: "", transaction_date: new Date().toISOString().split("T")[0], description: "", reference_number: "" });
+      setForm({ transaction_type: "income", category: "", amount: "", transaction_date: riyadhToday(), description: "", reference_number: "" });
       fetchData();
     }
     setSaving(false);
@@ -148,9 +167,13 @@ const Finance = () => {
   const approveTransaction = async (txId: string) => {
     const { data: session } = await supabase.auth.getSession();
     const userId = session?.session?.user?.id;
-    await supabase.from("financial_transactions").update({
+    const { data, error } = await supabase.from("financial_transactions").update({
       status: "approved", approved_by: userId, approved_at: new Date().toISOString(),
-    } as any).eq("id", txId);
+    } as any).eq("id", txId).select("id");
+    if (error || !data?.length) {
+      toast({ title: "تعذّرت الموافقة", description: error?.message || "لا تملك صلاحية الاعتماد", variant: "destructive" });
+      return;
+    }
     await supabase.from("financial_audit_log").insert({
       transaction_id: txId, action: "approve", details: "تمت الموافقة على المعاملة", performed_by: userId,
     } as any);
@@ -161,7 +184,11 @@ const Finance = () => {
   const rejectTransaction = async (txId: string) => {
     const { data: session } = await supabase.auth.getSession();
     const userId = session?.session?.user?.id;
-    await supabase.from("financial_transactions").update({ status: "rejected" } as any).eq("id", txId);
+    const { data, error } = await supabase.from("financial_transactions").update({ status: "rejected" } as any).eq("id", txId).select("id");
+    if (error || !data?.length) {
+      toast({ title: "تعذّر الرفض", description: error?.message || "لا تملك صلاحية الرفض", variant: "destructive" });
+      return;
+    }
     await supabase.from("financial_audit_log").insert({
       transaction_id: txId, action: "reject", details: "تم رفض المعاملة", performed_by: userId,
     } as any);
@@ -178,12 +205,15 @@ const Finance = () => {
     if (!deleteTarget) return;
     const { data: session } = await supabase.auth.getSession();
     const userId = session?.session?.user?.id;
+    const targetTx = transactions.find((t) => t.id === deleteTarget);
     const { error } = await supabase.from("financial_transactions").delete().eq("id", deleteTarget);
     if (error) {
       toast({ title: "خطأ في الحذف", description: error.message, variant: "destructive" });
     } else {
       await supabase.from("financial_audit_log").insert({
-        transaction_id: deleteTarget, action: "delete", details: "تم حذف المعاملة", performed_by: userId,
+        action: "delete",
+        details: `تم حذف المعاملة (${deleteTarget})${targetTx ? ` — ${targetTx.amount} ر.س` : ""}`,
+        performed_by: userId,
       } as any);
       toast({ title: "تم الحذف بنجاح" });
       fetchData();
@@ -195,14 +225,18 @@ const Finance = () => {
   const updateAccount = async () => {
     if (!account) return;
     setSaving(true);
-    await supabase.from("financial_accounts").update({
+    const { error } = await supabase.from("financial_accounts").update({
       bank_name: accountForm.bank_name || null,
       iban: accountForm.iban || null,
     } as any).eq("id", account.id);
-    toast({ title: "تم تحديث بيانات الحساب" });
-    setAccountSettingsOpen(false);
+    if (error) {
+      toast({ title: "خطأ في تحديث الحساب", description: error.message, variant: "destructive" });
+    } else {
+      toast({ title: "تم تحديث بيانات الحساب" });
+      setAccountSettingsOpen(false);
+      fetchData();
+    }
     setSaving(false);
-    fetchData();
   };
 
   const openEditTransaction = (tx: any) => {
@@ -219,11 +253,16 @@ const Finance = () => {
 
   const editTransaction = async () => {
     if (!editTarget) return;
+    const parsedAmount = parseFloat(editForm.amount);
+    if (!editForm.category || !editForm.transaction_date || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      toast({ title: "خطأ", description: "يرجى إدخال مبلغ صحيح أكبر من الصفر وملء الحقول المطلوبة", variant: "destructive" });
+      return;
+    }
     setSaving(true);
     const { data: session } = await supabase.auth.getSession();
     const userId = session?.session?.user?.id;
     const { error } = await supabase.from("financial_transactions").update({
-      amount: parseFloat(editForm.amount),
+      amount: parsedAmount,
       category: editForm.category,
       description: editForm.description || null,
       transaction_date: editForm.transaction_date,
@@ -234,7 +273,7 @@ const Finance = () => {
       await supabase.from("financial_audit_log").insert({
         transaction_id: editTarget.id,
         action: "edit",
-        details: `تعديل: المبلغ=${editForm.amount}, التصنيف=${editForm.category}`,
+        details: `تعديل: المبلغ=${parsedAmount}, التصنيف=${editForm.category}`,
         performed_by: userId,
       } as any);
       toast({ title: "تم تعديل المعاملة بنجاح" });
@@ -259,8 +298,8 @@ const Finance = () => {
       if (filterMonth && !t.transaction_date.startsWith(filterMonth)) return false;
       if (searchQuery) {
         const q = searchQuery.toLowerCase();
-        const catLabel = INCOME_CATEGORIES[t.category] || EXPENSE_CATEGORIES[t.category] || t.category;
-        return catLabel.includes(q) || (t.description || "").includes(q) || (t.reference_number || "").includes(q);
+        const catLabel = (INCOME_CATEGORIES[t.category] || EXPENSE_CATEGORIES[t.category] || t.category || "").toLowerCase();
+        return catLabel.includes(q) || (t.description || "").toLowerCase().includes(q) || (t.reference_number || "").toLowerCase().includes(q);
       }
       return true;
     });
