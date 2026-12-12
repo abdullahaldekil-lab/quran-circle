@@ -295,6 +295,27 @@
       "when": 1796802609606,
       "tag": "0041_null_safe_can_purge_students",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1797076768349,
+      "tag": "0042_himmah_current_settings_results",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1797076864249,
+      "tag": "0043_himmah_result_lock_aliases",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1797076880342,
+      "tag": "0044_himmah_normalize_existing_results",
+      "breakpoints": true
     }
   ]
 }

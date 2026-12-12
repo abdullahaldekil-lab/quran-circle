@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Plus, Minus, Play, Square, CheckCircle2, Pause, XCircle } from 'lucide-react';
-import { attemptAction, cancelAttempt, duration, outcome, score, resultExplanation, elapsedSeconds, pauseRemaining, canFinishHizb, serverNow, remainingHizbs, type Attempt, type Dashboard, type Participant } from '@/lib/himmah';
+import { attemptAction, cancelAttempt, duration, evaluatedResult, resultExplanation, elapsedSeconds, pauseRemaining, canFinishHizb, serverNow, remainingHizbs, type Attempt, type Dashboard, type Participant } from '@/lib/himmah';
 import { useToast } from '@/hooks/use-toast';
 
 export default function TimedRecitation({ data, participant, token, refresh }: { data: Dashboard; participant: Participant; token?: string; refresh: () => void }) {
@@ -21,6 +21,7 @@ export default function TimedRecitation({ data, participant, token, refresh }: {
     if (busy) return false;
     setBusy(true);
     try {
+      if (action === 'end' && !canFinishHizb(seconds, minimum) && !window.confirm('إنهاء الحزب قبل الحد الأدنى؟ ستُحفظ النتيجة راسبًا بدرجة صفر.')) return false;
       const result = await attemptAction(action, data.day.id, { participant: participant.id, hizb, request: action === 'start' ? crypto.randomUUID() : undefined, attempt: active?.id, mistakes: counts?.mistakes ?? active?.mistakes, melodies: counts?.melodies ?? active?.melodies, warnings: counts?.warnings ?? active?.warnings, token });
       setActive(result);
       localStorage.setItem(`himmah-attempt:${data.day.id}:${participant.id}`, result.id);
@@ -37,12 +38,13 @@ export default function TimedRecitation({ data, participant, token, refresh }: {
     catch (error) { toast({ title: error instanceof Error ? error.message : 'تعذّر إلغاء المحاولة', variant: 'destructive' }); }
     finally { setBusy(false); }
   }
-  const minimum = Math.max(540, data.day.minimum_duration_seconds || 540);
+  const minimum = Math.max(1, data.day.minimum_duration_seconds || 540);
   const pauseLimit = data.day.pause_limit_seconds || 0;
   const seconds = active ? elapsedSeconds(active, tick, minimum, pauseLimit) : 0;
   const pauseLeft = active ? pauseRemaining(active, tick, pauseLimit) : null;
   const paused = !!active?.paused_at && active.status === 'running';
   const cfg = data.day;
+  const evaluation = active ? evaluatedResult(active.mistakes, active.melodies, active.warnings, seconds, cfg) : null;
   const pendingHizbs = remainingHizbs(participant, data.attempts, data.reopenings);
   const openElsewhere = new Set(data.attempts.filter(a => a.participant_id === participant.id && ['running', 'ended'].includes(a.status) && a.id !== active?.id).map(a => a.hizb));
   return <div className="space-y-5">
@@ -53,8 +55,8 @@ export default function TimedRecitation({ data, participant, token, refresh }: {
     {active && <section className="border border-border rounded-lg p-5 space-y-5 bg-card">
       <div className="flex flex-wrap justify-between gap-4"><h4 className="font-bold">الحزب {active.hizb} · المحاولة {active.attempt_no}</h4><span className="text-end"><span className="font-mono text-3xl tabular-nums block" dir="ltr">{duration(seconds)}</span><span className="text-sm text-muted-foreground">الحد الأدنى: <bdi>{duration(minimum)}</bdi></span>{paused && <Badge variant="secondary">{pauseLeft === 0 ? 'انتهى وقت التوقف؛ المؤقت يعمل' : pauseLeft != null ? `موقوف مؤقتًا · بقي ${duration(pauseLeft)}` : 'موقوف مؤقتًا'}</Badge>}</span></div>
       {(['mistakes', 'melodies', 'warnings'] as const).map(key => { const label = key === 'mistakes' ? 'الأخطاء' : key === 'melodies' ? 'اللحن' : 'التنبيهات'; return <div key={key} className="flex items-center justify-between gap-3"><span>{label}</span><div className="flex items-center gap-4"><Button size="icon" variant="outline" aria-label={`إنقاص ${label}`} disabled={busy || active[key] === 0} onClick={() => run('counts', undefined, { mistakes: active.mistakes, melodies: active.melodies, warnings: active.warnings, [key]: active[key] - 1 })}><Minus className="h-4 w-4" /></Button><span className="w-10 text-center text-2xl font-bold">{active[key]}</span><Button size="icon" variant="outline" aria-label={`زيادة ${label}`} disabled={busy} onClick={() => run('counts', undefined, { mistakes: active.mistakes, melodies: active.melodies, warnings: active.warnings, [key]: active[key] + 1 })}><Plus className="h-4 w-4" /></Button></div></div>; })}
-      <div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0 space-y-2"><p className="text-sm font-medium">نتيجة مبدئية — بانتظار الاعتماد</p><Badge className={`whitespace-normal break-words leading-6 ${outcome(active.mistakes, active.warnings, cfg, active.melodies) === 'pass' ? 'bg-success text-success-foreground' : 'bg-destructive text-destructive-foreground'}`}>{resultExplanation(score(active.mistakes, active.warnings, cfg, active.melodies), cfg)}</Badge></div>{active.status === 'running' && canFinishHizb(seconds, minimum) && <span className="text-sm text-muted-foreground">اكتمل الحد الأدنى؛ التسميع مستمر</span>}
-      {active.status === 'running' ? <div className="flex gap-2">{paused ? <Button variant="outline" disabled={busy} onClick={() => run('resume')}><Play className="h-4 w-4 me-2" />استئناف</Button> : <Button variant="outline" disabled={busy || pauseLeft === 0} title={pauseLeft === 0 ? 'استُنفد وقت التوقف المسموح' : undefined} onClick={() => run('pause')}><Pause className="h-4 w-4 me-2" />{pauseLeft != null ? `إيقاف مؤقت (${duration(pauseLeft)})` : 'إيقاف مؤقت'}</Button>}<Button disabled={busy || !canFinishHizb(seconds, minimum)} title={!canFinishHizb(seconds, minimum) ? `المتبقي للحد الأدنى: ${duration(Math.max(0, minimum - seconds))}` : undefined} onClick={() => run('end')}><Square className="h-4 w-4 me-2" />إنهاء الحزب</Button></div> : <Button disabled={busy} onClick={() => run('approve')}><CheckCircle2 className="h-4 w-4 me-2" />اعتماد وحفظ النتيجة</Button>}</div>
+      <div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0 space-y-2"><p className="text-sm font-medium">نتيجة مبدئية — بانتظار الاعتماد</p><Badge className={`whitespace-normal break-words leading-6 ${evaluation?.status === 'pass' ? 'bg-success text-success-foreground' : 'bg-destructive text-destructive-foreground'}`}>{!canFinishHizb(seconds, minimum) ? 'إنهاء الآن: راسب — الدرجة المحتسبة صفر (المدة أقل من الحد الأدنى)' : resultExplanation(evaluation?.score ?? 0, cfg)}</Badge></div>{active.status === 'running' && canFinishHizb(seconds, minimum) && <span className="text-sm text-muted-foreground">اكتمل الحد الأدنى؛ التسميع مستمر</span>}
+      {active.status === 'running' ? <div className="flex gap-2">{paused ? <Button variant="outline" disabled={busy} onClick={() => run('resume')}><Play className="h-4 w-4 me-2" />استئناف</Button> : <Button variant="outline" disabled={busy || pauseLeft === 0} title={pauseLeft === 0 ? 'استُنفد وقت التوقف المسموح' : undefined} onClick={() => run('pause')}><Pause className="h-4 w-4 me-2" />{pauseLeft != null ? `إيقاف مؤقت (${duration(pauseLeft)})` : 'إيقاف مؤقت'}</Button>}<Button disabled={busy} title={!canFinishHizb(seconds, minimum) ? `المتبقي للحد الأدنى: ${duration(Math.max(0, minimum - seconds))}` : undefined} onClick={() => run('end')}><Square className="h-4 w-4 me-2" />إنهاء الحزب</Button></div> : <Button disabled={busy} onClick={() => run('approve')}><CheckCircle2 className="h-4 w-4 me-2" />اعتماد وحفظ النتيجة</Button>}</div>
       <div className="flex justify-end border-t border-border pt-3"><Button variant="ghost" size="sm" className="text-destructive" disabled={busy} onClick={cancel}><XCircle className="h-4 w-4 me-2" />إلغاء المحاولة (بدأت بالخطأ)</Button></div>
     </section>}
   </div>;

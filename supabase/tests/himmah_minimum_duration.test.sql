@@ -12,10 +12,11 @@ BEGIN
   UPDATE public.himmah_days SET halaqa_ids=ARRAY[sample.halaqa_id] WHERE id=did;
   INSERT INTO public.himmah_participants(day_id,student_id,halaqa_id,student_name,halaqa_name,hizbs) VALUES(did,sample.student_id,sample.halaqa_id,sample.student_name,sample.halaqa_name,sample.hizbs) RETURNING id INTO pid;
   result:=public.himmah_attempt_v2('start',did,pid,sample.hizbs[1],NULL,gen_random_uuid()); aid:=(result->>'id')::uuid;
-  BEGIN
-    PERFORM public.himmah_attempt_v2('end',did,NULL,NULL,aid);
-    RAISE EXCEPTION 'early completion allowed';
-  EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'لا يمكن إنهاء الحزب قبل الحد الأدنى%' THEN RAISE; END IF; END;
+  result:=public.himmah_attempt_v2('end',did,NULL,NULL,aid);
+  result:=public.himmah_attempt_v2('approve',did,NULL,NULL,aid);
+  IF result->>'status' IS DISTINCT FROM 'fail' OR (result->>'score')::numeric IS DISTINCT FROM 0 THEN RAISE EXCEPTION 'early completion must fail with zero'; END IF;
+  PERFORM public.himmah_delete_result(aid,'test deletion');
+  result:=public.himmah_attempt_v2('start',did,pid,sample.hizbs[1],NULL,gen_random_uuid()); aid:=(result->>'id')::uuid;
   UPDATE public.himmah_attempts SET started_at=clock_timestamp()-interval '12 minutes',paused_seconds=60 WHERE id=aid;
   result:=public.himmah_attempt_v2('counts',did,NULL,NULL,aid,NULL,1,1,1);
   IF result->>'status' IS DISTINCT FROM 'running' OR result->>'duration_seconds' IS NOT NULL THEN RAISE EXCEPTION 'timer auto-stopped'; END IF;
@@ -26,6 +27,21 @@ BEGIN
   IF (result->>'score')::numeric IS DISTINCT FROM public.himmah_score_v2(1,1,1,result->'scoring') THEN RAISE EXCEPTION 'score changed'; END IF;
   corrected:=public.himmah_correct_v2(aid,2,1,1,'test correction');
   IF (corrected->>'duration_seconds')::integer IS DISTINCT FROM 660 THEN RAISE EXCEPTION 'correction truncated time'; END IF;
+  corrected:=public.himmah_edit_result((corrected->>'id')::uuid,0,0,0,'manual score test',95);
+  IF (corrected->>'score')::numeric IS DISTINCT FROM 95 THEN RAISE EXCEPTION 'manual score lost'; END IF;
+  UPDATE public.himmah_days SET pass_score=96 WHERE id=did;
+  SELECT to_jsonb(x) INTO result FROM public.himmah_attempts x WHERE id=(corrected->>'id')::uuid;
+  IF result->>'status' IS DISTINCT FROM 'fail' OR (result->>'score')::numeric IS DISTINCT FROM 0 THEN RAISE EXCEPTION 'settings did not rescore'; END IF;
+  UPDATE public.himmah_days SET pass_score=90,minimum_duration_seconds=300 WHERE id=did;
+  SELECT to_jsonb(x) INTO result FROM public.himmah_attempts x WHERE id=(corrected->>'id')::uuid;
+  IF result->>'status' IS DISTINCT FROM 'pass' OR (result->>'score')::numeric IS DISTINCT FROM 95 THEN RAISE EXCEPTION 'settings did not restore pass'; END IF;
+  PERFORM public.himmah_delete_result((corrected->>'id')::uuid,'test deletion');
+  IF EXISTS(SELECT 1 FROM public.himmah_attempts WHERE participant_id=pid AND approved_at IS NOT NULL) THEN RAISE EXCEPTION 'older result revived after deletion'; END IF;
+  PERFORM set_config('request.jwt.claim.sub',gen_random_uuid()::text,true);
+  BEGIN
+    PERFORM public.himmah_edit_result(aid,0,0,0,'unauthorized test',95);
+    RAISE EXCEPTION 'unauthorized edit accepted';
+  EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'تعديل النتيجة للإدارة فقط%' THEN RAISE; END IF; END;
   a.started_at:=clock_timestamp()-interval '20 minutes'; a.paused_seconds:=120;
   IF public.himmah_elapsed(a,540,0) IS DISTINCT FROM 1080 THEN RAISE EXCEPTION 'uncapped elapsed wrong'; END IF;
   a.duration_seconds:=725;

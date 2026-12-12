@@ -48,3 +48,9 @@
 - [x] Correct server timer and enforce a 540-second minimum without changing scores or historical results.
 - [x] Update timer controls and settings to show minimum and actual finish time.
 - [x] Run rule tests and authenticated browser verification; remove test data.
+
+## تحديث تقييم الأحزاب
+- [ ] إعادة احتساب نتائج اليوم بعد تغيير الإعدادات، مع صفر للراسب.
+- [ ] تعديل وحذف النتيجة المرصودة للإدارة بتوثيق.
+- [ ] إتاحة الإنهاء المبكر برسوب وحفظ المدة الفعلية.
+- [ ] اختبار القواعد ومسار الشاشة وحفظ التغييرات.

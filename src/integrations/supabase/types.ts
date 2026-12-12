@@ -1529,6 +1529,7 @@ export type Database = {
           fail_threshold: number | null
           hizb: number
           id: string
+          manual_score: number | null
           melodies: number
           mistakes: number
           participant_id: string
@@ -1553,6 +1554,7 @@ export type Database = {
           fail_threshold?: number | null
           hizb: number
           id?: string
+          manual_score?: number | null
           melodies?: number
           mistakes?: number
           participant_id: string
@@ -1576,6 +1578,7 @@ export type Database = {
           fail_threshold?: number | null
           hizb?: number
           id?: string
+          manual_score?: number | null
           melodies?: number
           mistakes?: number
           participant_id?: string
@@ -8503,6 +8506,21 @@ export type Database = {
         Returns: Json
       }
       himmah_day_list: { Args: Record<PropertyKey, never>; Returns: Json }
+      himmah_delete_result: {
+        Args: { _attempt: string; _reason: string }
+        Returns: Json
+      }
+      himmah_edit_result: {
+        Args: {
+          _attempt: string
+          _melodies: number
+          _mistakes: number
+          _reason: string
+          _score?: number
+          _warnings: number
+        }
+        Returns: Json
+      }
       himmah_elapsed: {
         Args: {
           _a: Omit<

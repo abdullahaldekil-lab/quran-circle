@@ -8,7 +8,7 @@ export interface Reviewer { id: string; full_name: string; phone: string; active
 export interface Assignment { reviewer_id: string; halaqa_id: string | null; participant_id: string | null }
 export interface Attempt { id: string; participant_id: string; reviewer_id: string; hizb: number; attempt_no: number; started_at: string; ended_at: string | null; duration_seconds: number | null; mistakes: number; melodies: number; warnings: number; equivalent_errors: number | null; error_weight: number | null; fail_threshold: number | null; status: 'running' | 'ended' | 'pass' | 'fail' | 'cancelled'; approved_at: string | null; paused_at?: string | null; paused_seconds?: number; score?: number | null; scoring?: ScoringConfig & { reviewer_name?: string } | null }
 export interface Dashboard { day: HimmahDay; can_manage: boolean; reviewer_id: string | null; participants: Participant[]; reviewers: Reviewer[]; assignments: Assignment[]; reopenings: Reopening[]; attempts: Attempt[]; audit: { id: string; action: string; created_at: string }[] }
-export interface ScoringConfig { total_score: number; mistake_deduction: number; melody_deduction?: number; warning_deduction: number; pass_score: number; time_limit_seconds?: number; minimum_duration_seconds?: number; timing_rule?: string }
+export interface ScoringConfig { total_score: number; mistake_deduction: number; melody_deduction?: number; warning_deduction: number; pass_score: number; time_limit_seconds?: number; minimum_duration_seconds?: number; timing_rule?: string; raw_score?: number; failure_reason?: 'duration' | 'score' | null }
 /** Final score = total − mistakes×mistake deduction − melodies×melody deduction − warnings×warning deduction. */
 export const score = (mistakes: number, warnings: number, c: ScoringConfig, melodies = 0) => {
   if (![mistakes, melodies, warnings].every(Number.isSafeInteger) || mistakes < 0 || melodies < 0 || warnings < 0 || ![c.total_score, c.mistake_deduction, c.melody_deduction ?? 0, c.warning_deduction, c.pass_score].every(Number.isFinite) || c.total_score <= 0) throw new Error('أعداد غير صحيحة');
@@ -16,19 +16,21 @@ export const score = (mistakes: number, warnings: number, c: ScoringConfig, melo
 };
 export const outcome = (mistakes: number, warnings: number, c: ScoringConfig, melodies = 0) => score(mistakes, warnings, c, melodies) >= c.pass_score ? 'pass' : 'fail';
 /** Score of an approved attempt from its saved snapshot (legacy attempts have none). */
-export const attemptScore = (a: Attempt) => a.score ?? null;
+export const attemptScore = (a: Attempt) => a.status === 'fail' ? 0 : a.score ?? null;
 /** Explain the saved score without recalculating historical results from today's settings. */
 export function resultExplanation(value: number, config: Pick<ScoringConfig, 'total_score' | 'pass_score'>) {
   const passed = value >= config.pass_score;
   return `${value} من ${config.total_score} — حد النجاح ${config.pass_score} — ${passed ? 'مجتاز' : `أقل من المطلوب بـ${Number((config.pass_score - value).toFixed(2))} درجات`}`;
 }
 export function approvedExplanation(a: Pick<Attempt, 'score' | 'scoring'>) {
-  return a.score != null && a.scoring ? resultExplanation(a.score, a.scoring) : 'نتيجة سابقة؛ نسخة إعدادات التقييم غير متاحة';
+  if (a.score == null || !a.scoring) return 'نتيجة سابقة؛ نسخة إعدادات التقييم غير متاحة';
+  if (a.scoring.failure_reason === 'duration') return `راسب — المدة أقل من الحد الأدنى ${duration(a.scoring.minimum_duration_seconds || 540)} — الدرجة المحتسبة 0 من ${a.scoring.total_score}`;
+  return resultExplanation(a.score, a.scoring);
 }
 export function latestApproved(attempts: Attempt[]) {
   const map = new Map<string, Attempt>();
   for (const a of attempts) {
-    if (!a.approved_at) continue;
+    if (!a.approved_at || !['pass', 'fail'].includes(a.status)) continue;
     const key = `${a.participant_id}:${a.hizb}`;
     const previous = map.get(key);
     if (!previous || Date.parse(a.approved_at) > Date.parse(previous.approved_at || '')) map.set(key, a);
@@ -73,7 +75,7 @@ export function summarize(participants: Participant[], attempts: Attempt[], mode
     const results = latest.filter(a => a.participant_id === p.id && p.hizbs.includes(a.hizb));
     const passed = results.filter(a => a.status === 'pass');
     const completion = p.hizbs.length ? passed.length / p.hizbs.length * 100 : 0;
-    return { ...p, results, passed, completion, average: results.length ? -results.reduce((s, a) => s + (a.score ?? 0), 0) / results.length : Infinity, avgScore: results.length ? results.reduce((s, a) => s + (a.score ?? 0), 0) / results.length : 0, rank: 0 };
+    return { ...p, results, passed, completion, average: results.length ? -results.reduce((s, a) => s + (attemptScore(a) ?? 0), 0) / results.length : Infinity, avgScore: results.length ? results.reduce((s, a) => s + (attemptScore(a) ?? 0), 0) / results.length : 0, rank: 0 };
   }).sort((a, b) => (mode === 'completion' ? b.completion - a.completion : b.passed.length - a.passed.length) || a.average - b.average);
   rows.forEach((r, i) => {
     const previous = rows[i - 1];
@@ -199,4 +201,11 @@ export function createFlow(pageHeight: number) {
 }
 
 /** Minimum active recitation time; pauses do not satisfy the minimum. */
-export const canFinishHizb = (seconds: number, minimum = 540) => Number.isFinite(seconds) && seconds >= Math.max(540, minimum);
+export const canFinishHizb = (seconds: number, minimum = 540) => Number.isFinite(seconds) && seconds >= Math.max(1, minimum);
+
+/** Counted result under the current day's settings, including early completion. */
+export function evaluatedResult(mistakes: number, melodies: number, warnings: number, seconds: number, config: ScoringConfig) {
+  const raw = score(mistakes, warnings, config, melodies);
+  const passed = canFinishHizb(seconds, config.minimum_duration_seconds ?? 540) && raw >= config.pass_score;
+  return { raw, score: passed ? raw : 0, status: passed ? 'pass' as const : 'fail' as const };
+}
